@@ -989,6 +989,19 @@ function createFish(sp, isHero) {
     maxSpeed: 0.30 + SPECIES[sp].len * 0.16,
     boost: 0,
     eatPulse: 0,
+    /* —— 个体差异：让每条鱼游得不一样 —— */
+    seed: rand(0, 120),
+    noiseFreq: rand(0.15, 0.34),
+    social: rand(0.22, 1.0),
+    cruise: rand(0.72, 1.18),
+    preferY: rand(-0.42, 0.52),
+    burstT: 0,
+    burstCd: rand(0.8, 4.5),
+    orbitDir: Math.random() < 0.5 ? 1 : -1,
+    orbitR: rand(0.60, 1.40),
+    roll: 0,
+    baseQ: new THREE.Quaternion(),
+    dir: new THREE.Vector3(1, 0, 0),
     wanderT: rand(0, TAU),
     scale: isHero ? 1 : rand(0.62, 0.86)
   };
@@ -1386,6 +1399,7 @@ function updatePuff(dt) {
 }
 
 /* 岩石 */
+var ROCKS = [];
 (function buildRocks() {
   var mat = new THREE.MeshStandardMaterial({
     color: C(0x4f4840), roughness: 0.96, metalness: 0.0
@@ -1411,6 +1425,9 @@ function updatePuff(dt) {
     m.position.set(s[0], sandWorldY(s[0], s[2]) + s[3] * 0.30, s[2]);
     m.rotation.set(rand(0, 1), rand(0, 6), rand(0, 1));
     scene.add(m);
+
+    /* 记下体积，鱼要绕着走 */
+    ROCKS.push({ x: m.position.x, y: m.position.y, z: m.position.z, r: r });
   });
 })();
 
@@ -1650,19 +1667,46 @@ function screenToWorld(cx, cy, out) {
 /* ------------------ 行为：Boids + 追食 + 避手 ------------------ */
 var X_AXIS = new THREE.Vector3(1, 0, 0);
 var _dir = new THREE.Vector3();
+var _axis = new THREE.Vector3();
 var _q = new THREE.Quaternion();
+
+/* ---------- 3D 值噪声：连续、不重复，用来表达「它自己想去哪」 ---------- */
+function hash3(i, j, k) {
+  var n = Math.imul(i, 374761393) ^ Math.imul(j, 668265263) ^ Math.imul(k, 1274126177);
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+function fade(t) { return t * t * (3 - 2 * t); }
+function vnoise3(x, y, z) {
+  var i = Math.floor(x), j = Math.floor(y), k = Math.floor(z);
+  var fx = fade(x - i), fy = fade(y - j), fz = fade(z - k);
+  var c000 = hash3(i, j, k), c100 = hash3(i + 1, j, k);
+  var c010 = hash3(i, j + 1, k), c110 = hash3(i + 1, j + 1, k);
+  var c001 = hash3(i, j, k + 1), c101 = hash3(i + 1, j, k + 1);
+  var c011 = hash3(i, j + 1, k + 1), c111 = hash3(i + 1, j + 1, k + 1);
+  var x00 = c000 + (c100 - c000) * fx;
+  var x10 = c010 + (c110 - c010) * fx;
+  var x01 = c001 + (c101 - c001) * fx;
+  var x11 = c011 + (c111 - c011) * fx;
+  var y0 = x00 + (x10 - x00) * fy;
+  var y1 = x01 + (x11 - x01) * fy;
+  return (y0 + (y1 - y0) * fz) * 2 - 1;
+}
+
+var _rollQ = new THREE.Quaternion();
 
 function updateAgent(f, dt) {
   var ud = f.userData;
   ud.uni.uTime.value = elapsed;
-  ud.uni.uPhase.value = ud.uni.uPhase.value + dt * (1.1 + ud.boost * 1.6);
+  ud.uni.uPhase.value = ud.uni.uPhase.value + dt * (1.1 + ud.boost * 1.6 + (ud.burstT > 0 ? 1.4 : 0));
 
   if (STILL || ud.frozen) return;
 
   var pos = f.position;
   var ax = 0, ay = 0, az = 0;
+  var soc = ud.social;
 
-  /* 分离 / 对齐 / 聚合 */
+  /* ---------- 群体：分离照旧，对齐/聚合按性格打折 ---------- */
   var scx = 0, scy = 0, scz = 0;
   var alx = 0, aly = 0, alz = 0;
   var cox = 0, coy = 0, coz = 0, nco = 0;
@@ -1676,8 +1720,8 @@ function updateAgent(f, dt) {
     var d = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (d < 0.001) continue;
 
-    if (d < 0.68) {
-      var w = (0.68 - d) / 0.68;
+    if (d < 0.86) {
+      var w = (0.86 - d) / 0.86;
       scx += (dx / d) * w; scy += (dy / d) * w; scz += (dz / d) * w;
     }
     if (d < 1.25) {
@@ -1688,36 +1732,47 @@ function updateAgent(f, dt) {
     }
   }
 
-  ax += scx * 3.0; ay += scy * 3.0; az += scz * 3.0;
+  ax += scx * 3.6; ay += scy * 3.6; az += scz * 3.6;
 
   if (nco > 0) {
-    ax += (alx / nco) * 0.55;
-    ay += (aly / nco) * 0.55;
-    az += (alz / nco) * 0.55;
-    ax += (cox / nco - pos.x) * 0.13;
-    ay += (coy / nco - pos.y) * 0.14;
-    az += (coz / nco - pos.z) * 0.13;
+    ax += (alx / nco) * 0.40 * soc;
+    ay += (aly / nco) * 0.40 * soc;
+    az += (alz / nco) * 0.40 * soc;
+    ax += (cox / nco - pos.x) * 0.085 * soc;
+    ay += (coy / nco - pos.y) * 0.085 * soc;
+    az += (coz / nco - pos.z) * 0.085 * soc;
   }
 
-  /* 同伴围主角转 */
-  if (!ud.hero && hero) {
-    var hx = hero.position.x - pos.x;
-    var hy = hero.position.y - pos.y;
-    var hz = hero.position.z - pos.z;
-    var hd = Math.sqrt(hx * hx + hy * hy + hz * hz) || 1;
-    var pull = hd > 1.15 ? 0.17 : (hd < 0.55 ? -0.85 : 0.0);
-    ax += (hx / hd) * pull;
-    ay += (hy / hd) * pull * 0.6;
-    az += (hz / hd) * pull;
+  /* ---------- 同伴：保持一段距离绕主角转，而不是被吸过去挤成一团 ---------- */
+  if (!ud.hero && hero && soc > 0.30) {
+    var rx = pos.x - hero.position.x;
+    var ry = pos.y - hero.position.y;
+    var rz = pos.z - hero.position.z;
+    var hd = Math.sqrt(rx * rx + ry * ry + rz * rz) || 1;
+
+    /* 径向：把距离拉回各自喜欢的半径 */
+    var radial = (hd - ud.orbitR) * 1.25;
+    ax += (rx / hd) * radial;
+    ay += (ry / hd) * radial * 0.55;
+    az += (rz / hd) * radial;
+
+    /* 切向：沿着圆周游，方向每条鱼不同 */
+    var tl = Math.sqrt(rx * rx + rz * rz) || 1;
+    ax += (-rz / tl) * ud.orbitDir * 0.80 * soc;
+    az += (rx / tl) * ud.orbitDir * 0.80 * soc;
   }
 
-  /* 随机游荡 */
-  ud.wanderT += dt * 0.9;
-  ax += Math.cos(ud.wanderT) * 0.13;
-  ay += Math.sin(ud.wanderT * 0.63) * 0.07;
-  az += Math.sin(ud.wanderT * 1.41) * 0.13;
+  /* ---------- 自由游荡：三个方向各取一条独立噪声 ---------- */
+  var nt = elapsed * ud.noiseFreq + ud.seed;
+  ax += vnoise3(nt, 0.0, 0.0) * 1.15;
+  ay += vnoise3(11.3, nt, 0.0) * 0.50;
+  az += vnoise3(0.0, 5.7, nt) * 1.15;
 
-  /* 追饲料 */
+  /* ---------- 各自偏好的水层 ---------- */
+  ay += (ud.preferY - pos.y) * 0.70;
+  if (Math.random() < dt * 0.05) ud.preferY = rand(-0.45, 0.58);
+
+  /* ---------- 追饲料 ---------- */
   var best = null, bestD = 1.05;
   for (var k = 0; k < food.length; k++) {
     var fd = food[k];
@@ -1733,7 +1788,7 @@ function updateAgent(f, dt) {
     }
   }
   if (best) {
-    var kk = 2.4 / Math.max(0.12, best.d);
+    var kk = 2.6 / Math.max(0.12, best.d);
     ax += best.x * kk; ay += best.y * kk; az += best.z * kk;
     ud.boost = Math.max(ud.boost, 0.85);
     if (best.d < 0.075) {
@@ -1743,65 +1798,181 @@ function updateAgent(f, dt) {
     }
   }
 
-  /* 躲手 */
+  /* ---------- 躲手 ---------- */
   var px = pos.x - pointerWorld.x;
   var py = pos.y - pointerWorld.y;
   var pz = pos.z - pointerWorld.z;
   var pd = Math.sqrt(px * px + py * py + pz * pz);
   if (pd < 0.55 && pd > 0.001) {
-    var pw = (0.55 - pd) / 0.55 * 1.8;
+    var pw = (0.55 - pd) / 0.55 * 1.9;
     ax += (px / pd) * pw; ay += (py / pd) * pw * 0.7; az += (pz / pd) * pw;
   }
 
-  /* 软边界 */
-  var BX = 1.85, BY_LO = -0.60, BY_HI = 0.74, BZ = 1.00;
-  if (pos.x > BX) ax -= (pos.x - BX) * 6;
-  if (pos.x < -BX) ax += (-BX - pos.x) * 6;
-  if (pos.y > BY_HI) ay -= (pos.y - BY_HI) * 7;
-  if (pos.y < BY_LO) ay += (BY_LO - pos.y) * 7;
-  if (pos.z > BZ) az -= (pos.z - BZ) * 6;
-  if (pos.z < -BZ) az += (-BZ - pos.z) * 6;
+  /* ---------- 椭球软边界：像一片水域，不是方盒子 ---------- */
+  var RX = 1.92, RY = 0.88, RZ = 1.20;
+  var ex = pos.x / RX, ey = pos.y / RY, ez = pos.z / RZ;
+  var er = Math.sqrt(ex * ex + ey * ey + ez * ez);
 
-  /* 转成期望速度 */
+  /* 靠近边缘持续回推。力度要压得住噪声（1.15），鱼才会提前掉头；
+     只靠"撞到再弹"的话，鱼会一整天贴着玻璃游 */
+  var edgeT = (er - 0.82) / 0.18;
+  if (edgeT > 0) {
+    var push = edgeT * edgeT * 3.5 + edgeT * 1.2;
+    var bnx = ex / RX, bny = ey / RY, bnz = ez / RZ;
+    var bnl = Math.sqrt(bnx * bnx + bny * bny + bnz * bnz) || 1;
+    ax -= (bnx / bnl) * push;
+    ay -= (bny / bnl) * push;
+    az -= (bnz / bnl) * push;
+  }
+
+  /* ---------- 速度：冲刺—滑行的脉冲式节奏 ---------- */
   var mag = Math.sqrt(ax * ax + ay * ay + az * az);
   if (mag < 1e-5) { ax = 0.2; ay = 0; az = 0; mag = 0.2; }
 
   ud.boost = Math.max(0, ud.boost - dt * 1.1);
   ud.eatPulse = Math.max(0, ud.eatPulse - dt * 1.8);
 
-  var spd = ud.maxSpeed * (1 + ud.boost * 0.9 + ud.eatPulse * 0.25);
-  var lerpK = 1 - Math.exp(-dt * 1.7);
+  if (ud.burstT > 0) {
+    ud.burstT -= dt;
+  } else {
+    ud.burstCd -= dt;
+    if (ud.burstCd <= 0) {
+      ud.burstT = rand(0.30, 0.95);
+      ud.burstCd = rand(2.0, 7.0);
+    }
+  }
+  var burstK = ud.burstT > 0 ? 1.75 : 0.62;
+  var spd = ud.maxSpeed * ud.cruise * burstK * (1 + ud.boost * 1.1 + ud.eatPulse * 0.3);
+
+  var lerpK = 1 - Math.exp(-dt * 2.2);
 
   ud.vel.x = lerp(ud.vel.x, (ax / mag) * spd, lerpK);
   ud.vel.y = lerp(ud.vel.y, (ay / mag) * spd, lerpK);
   ud.vel.z = lerp(ud.vel.z, (az / mag) * spd, lerpK);
 
   var vlen = Math.sqrt(ud.vel.x * ud.vel.x + ud.vel.y * ud.vel.y + ud.vel.z * ud.vel.z);
-  if (vlen > spd * 1.6) {
-    var s2 = (spd * 1.6) / vlen;
+  if (vlen > spd * 1.7) {
+    var s2 = (spd * 1.7) / vlen;
     ud.vel.multiplyScalar(s2);
-    vlen = spd * 1.6;
+    vlen = spd * 1.7;
   }
 
-  ud.vel.y = clamp(ud.vel.y, -0.13, 0.13);
+  ud.vel.y = clamp(ud.vel.y, -0.14, 0.14);
 
   pos.x += ud.vel.x * dt;
   pos.y += ud.vel.y * dt;
   pos.z += ud.vel.z * dt;
 
-  /* 朝向：模型头朝 +X，用四元数对齐速度方向 */
-  if (vlen > 1e-4) {
+  /* 硬兜底：软边界只能改方向，惯性一冲就出去了。这里把鱼直接投回水域表面 */
+  var hx = pos.x / RX, hy = pos.y / RY, hz = pos.z / RZ;
+  var hr = Math.sqrt(hx * hx + hy * hy + hz * hz);
+  if (hr > 1) {
+    var inv = 1 / hr;
+    pos.x *= inv; pos.y *= inv; pos.z *= inv;
+    /* 只抹掉朝外的那部分速度，沿壁滑行不受影响 */
+    var nx = hx / RX, ny = hy / RY, nz = hz / RZ;
+    var nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+    nx /= nl; ny /= nl; nz /= nl;
+    var vn = ud.vel.x * nx + ud.vel.y * ny + ud.vel.z * nz;
+    if (vn > 0) {
+      /* 按 55% 反弹：只丢能量不增能量，鱼不会在玻璃上定格，也不会越撞越快 */
+      var kb = vn * 1.55;
+      ud.vel.x -= nx * kb; ud.vel.y -= ny * kb; ud.vel.z -= nz * kb;
+
+      /* 再补一点沿壁的切向速度，让它贴着玻璃游走 */
+      var tx = -nz, tz = nx;
+      var tln = Math.sqrt(tx * tx + tz * tz);
+      if (tln > 1e-4) {
+        tx /= tln; tz /= tln;
+        var sgn = (ud.dir.x * tx + ud.dir.z * tz) >= 0 ? 1 : -1;
+        ud.vel.x += tx * sgn * spd * 0.35;
+        ud.vel.z += tz * sgn * spd * 0.35;
+      }
+    }
+  }
+  /* 别啃沙地 */
+  if (pos.y < -0.46) { pos.y = -0.46; if (ud.vel.y < 0) ud.vel.y *= -0.3; }
+
+  /* 也别钻进石头里：把鱼按椭球面推出去，速度沿法线弹回 */
+  var rf = SPECIES[ud.sp].len * ud.scale * 0.42;
+  for (var ri = 0; ri < ROCKS.length; ri++) {
+    var RK = ROCKS[ri];
+    var rrx = RK.r * 1.15 + rf, rry = RK.r * 0.68 + rf, rrz = RK.r * 1.15 + rf;
+    var qx = (pos.x - RK.x) / rrx;
+    var qy = (pos.y - RK.y) / rry;
+    var qz = (pos.z - RK.z) / rrz;
+    var qr = qx * qx + qy * qy + qz * qz;
+    if (qr >= 1) continue;
+
+    var iq = 1 / Math.sqrt(Math.max(qr, 1e-6));
+    pos.x = RK.x + qx * iq * rrx;
+    pos.y = RK.y + qy * iq * rry;
+    pos.z = RK.z + qz * iq * rrz;
+
+    var mx = qx / rrx, my = qy / rry, mz = qz / rrz;
+    var ml = Math.sqrt(mx * mx + my * my + mz * mz) || 1;
+    mx /= ml; my /= ml; mz /= ml;
+    var vr = ud.vel.x * mx + ud.vel.y * my + ud.vel.z * mz;
+    if (vr < 0) {
+      ud.vel.x -= mx * vr * 1.4;
+      ud.vel.y -= my * vr * 1.4;
+      ud.vel.z -= mz * vr * 1.4;
+    }
+  }
+
+  /* 撞墙反弹 + 切向补偿会叠出瞬时速度，这里统一封顶 */
+  var vcap = spd * 1.45;
+  var vnow = ud.vel.length();
+  if (vnow > vcap) ud.vel.multiplyScalar(vcap / vnow);
+
+  /* ---------- 朝向 + 转弯侧倾 ---------- */
+  if (vlen > 0.012) {
     _dir.copy(ud.vel).divideScalar(vlen);
-    /* 限制俯仰：水平分量归算后重建方向，鱼不会竖着游 */
+
+    /* 先把俯仰压下来，鱼不会头朝天上游 */
     var horiz = Math.sqrt(_dir.x * _dir.x + _dir.z * _dir.z);
-    if (horiz < 1e-3) { _dir.set(1, 0, 0); }
-    else {
+    if (horiz < 1e-3) {
+      _dir.set(ud.dir.x, 0, ud.dir.z);
+      if (_dir.lengthSq() < 1e-6) _dir.set(1, 0, 0);
+      _dir.normalize();
+    } else {
       var pit = Math.atan2(_dir.y, horiz);
-      var cp = clamp(pit, -0.34, 0.34);
+      var cp = clamp(pit, -0.32, 0.32);
       _dir.set(_dir.x / horiz * Math.cos(cp), Math.sin(cp), _dir.z / horiz * Math.cos(cp));
     }
-    _q.setFromUnitVectors(X_AXIS, _dir);
-    f.quaternion.slerp(_q, Math.min(1, dt * 3.0));
+
+    /* 转向限速：只按最大角速度往目标方向拧。
+       这样掉头是绕过去的，不会在 180° 处让插值扫过竖直方向 */
+    _axis.crossVectors(ud.dir, _dir);
+    var al = _axis.length();
+    if (al > 1e-5) {
+      _axis.divideScalar(al);
+      var ang = Math.atan2(al, ud.dir.dot(_dir));
+      ud.dir.applyAxisAngle(_axis, Math.min(ang, dt * 3.4));
+    }
+
+    /* 大圆转向会把纬度往外拽：两个同俯仰的点之间连线会向极点鼓出去，
+       转身幅度大时鱼头就翘起来。转完再夹一次，顺便归一化 */
+    var hy = Math.sqrt(ud.dir.x * ud.dir.x + ud.dir.z * ud.dir.z);
+    if (hy > 1e-4) {
+      var p2 = clamp(Math.atan2(ud.dir.y, hy), -0.28, 0.28);
+      ud.dir.set(
+        ud.dir.x / hy * Math.cos(p2),
+        Math.sin(p2),
+        ud.dir.z / hy * Math.cos(p2)
+      );
+    } else {
+      ud.dir.set(1, 0, 0);
+    }
+
+    ud.baseQ.setFromUnitVectors(X_AXIS, ud.dir);
+
+    /* 横向加速度决定往哪边压：鱼转弯时会侧身 */
+    var turn = (ud.vel.x * az - ud.vel.z * ax) * 1.1;
+    ud.roll = lerp(ud.roll, clamp(turn, -0.30, 0.30), Math.min(1, dt * 3.4));
+    _rollQ.setFromAxisAngle(X_AXIS, ud.roll);
+
+    f.quaternion.copy(ud.baseQ).multiply(_rollQ);
   }
 
   /* 贴底快速游动会掀起沙雾 */
@@ -1813,23 +1984,35 @@ function updateAgent(f, dt) {
   ud.uni.uAmp.value = SPECIES[ud.sp].len * (0.038 + Math.min(0.055, vlen * 0.16));
 }
 
-/* 位置松弛：硬性防止鱼互相穿透（只靠转向力压不住） */
+/* 位置松弛：硬性防叠体。软性的排斥力反应慢，留给这里兜底 */
 function relaxSchool() {
   for (var i = 0; i < school.length; i++) {
+    var a = school[i], ua = a.userData;
+    var ra = SPECIES[ua.sp].len * ua.scale * 0.50;
     for (var j = i + 1; j < school.length; j++) {
-      var a = school[i], b = school[j];
-      if (a.userData.frozen || b.userData.frozen) continue;
+      var b = school[j], ub = b.userData;
       var dx = b.position.x - a.position.x;
       var dy = b.position.y - a.position.y;
       var dz = b.position.z - a.position.z;
       var d2 = dx * dx + dy * dy + dz * dz;
-      var minD = 0.62 * (a.scale.x + b.scale.x) * 0.5 + 0.30;
-      if (d2 > minD * minD || d2 < 1e-8) continue;
+      var minD = ra + SPECIES[ub.sp].len * ub.scale * 0.50;
+      if (d2 < 1e-8 || d2 >= minD * minD) continue;
+
       var d = Math.sqrt(d2);
-      var push = (minD - d) * 0.5;
       var nx = dx / d, ny = dy / d, nz = dz / d;
-      a.position.x -= nx * push; a.position.y -= ny * push; a.position.z -= nz * push;
-      b.position.x += nx * push; b.position.y += ny * push; b.position.z += nz * push;
+      var corr = (minD - d) * 0.62;
+
+      /* 各退一半，位置分开 */
+      a.position.x -= nx * corr; a.position.y -= ny * corr; a.position.z -= nz * corr;
+      b.position.x += nx * corr; b.position.y += ny * corr; b.position.z += nz * corr;
+
+      /* 消掉互相挤压的那部分速度，真正错开而不是并排顶牛 */
+      var rv = (ub.vel.x - ua.vel.x) * nx + (ub.vel.y - ua.vel.y) * ny + (ub.vel.z - ua.vel.z) * nz;
+      if (rv < 0) {
+        var k = rv * 0.5;
+        ua.vel.x += nx * k; ua.vel.y += ny * k; ua.vel.z += nz * k;
+        ub.vel.x -= nx * k; ub.vel.y -= ny * k; ub.vel.z -= nz * k;
+      }
     }
   }
 }
