@@ -1,0 +1,1903 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#062430">
+<title>一尾鱼 · 3D</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#062430; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  #app { position:fixed; inset:0; }
+  canvas { display:block; width:100%; height:100%; }
+
+  #hint {
+    position:fixed; left:50%; bottom:calc(74px + env(safe-area-inset-bottom));
+    transform:translateX(-50%);
+    color:#bfe9f7; font-size:13px; letter-spacing:.08em;
+    padding:8px 16px; border-radius:20px;
+    background:rgba(8,38,52,.55); border:1px solid rgba(140,220,240,.18);
+    backdrop-filter:blur(6px); pointer-events:none;
+    transition:opacity .8s ease; white-space:nowrap;
+  }
+  #veil {
+    position:fixed; inset:0; pointer-events:none; z-index:2;
+    background:/n      radial-gradient(118% 88% at 50% 36%, rgba(0,0,0,0) 42%, rgba(2,16,24,.55) 100%),
+      linear-gradient(180deg, rgba(12,64,86,.14), rgba(2,14,22,.26));
+  }
+
+  #veilNight { position:fixed; inset:0; pointer-events:none; z-index:1; background:#03121c; opacity:0; }
+  #flash { position:fixed; inset:0; pointer-events:none; z-index:2; opacity:0;
+    background:radial-gradient(circle at 50% 45%, rgba(200,244,255,.95), rgba(160,230,255,0) 62%); }
+  #card {
+    position:fixed; left:50%; top:calc(16px + env(safe-area-inset-top));
+    transform:translate(-50%,-16px); z-index:6;
+    width:calc(100vw - 40px); max-width:430px; padding:15px 18px 16px;
+    border-radius:15px; background:rgba(7,32,45,.84);
+    border:1px solid rgba(140,225,245,.22);
+    backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px);
+    opacity:0; pointer-events:none;
+    transition:opacity .45s ease, transform .45s ease;
+  }
+  #card.show { opacity:1; transform:translate(-50%,0); }
+  #cname { color:#eafcff; font-size:17px; letter-spacing:.09em; }
+  #clatin { color:#7fbfd4; font-size:11px; font-style:italic; letter-spacing:.03em; margin:4px 0 9px; }
+  #cdesc { color:#a8d6e4; font-size:12.5px; line-height:1.72; }
+
+  #ui {
+    position:fixed; left:50%; bottom:calc(22px + env(safe-area-inset-bottom));
+    transform:translateX(-50%); display:flex; gap:8px; z-index:6;
+  }
+  .btn {
+    appearance:none; -webkit-appearance:none; cursor:pointer;
+    border:1px solid rgba(150,225,245,.24); background:rgba(9,42,58,.60);
+    color:#cdeefb; font-size:13px; letter-spacing:.05em;
+    padding:9px 15px; border-radius:19px; font-family:inherit;
+    backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px);
+    transition:background .22s, border-color .22s, transform .12s;
+    user-select:none; -webkit-tap-highlight-color:transparent; white-space:nowrap;
+  }
+  .btn:hover { background:rgba(24,88,116,.72); border-color:rgba(180,240,255,.45); }
+  .btn:active { transform:scale(.96); }
+  .btn.on { background:rgba(64,178,214,.32); border-color:rgba(190,245,255,.62); color:#f0fdff; }
+  @media (max-width: 420px) {
+    .btn { font-size:12.5px; padding:8px 12px; }
+    #ui { gap:6px; }
+  }
+
+  #err {
+    display:none; position:fixed; left:10px; top:10px; right:10px;
+    background:rgba(120,10,10,.92); color:#fff; font:12px/1.5 monospace;
+    padding:10px; border-radius:8px; z-index:99; white-space:pre-wrap;
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="veilNight"></div>
+<div id="flash"></div>
+<div id="veil"></div>
+
+<div id="card">
+  <div id="cname"></div>
+  <div id="clatin"></div>
+  <div id="cdesc"></div>
+</div>
+
+<div id="ui">
+  <button id="btnName" class="btn">换一条</button>
+  <button id="btnFeed" class="btn">投食</button>
+  <button id="btnNight" class="btn">夜晚</button>
+  <button id="btnSound" class="btn on">声音</button>
+</div>
+
+<div id="hint">点鱼变身 · 点空白投食 · 连点三次有惊喜</div>
+<div id="err"></div>
+
+<script>
+window.onerror = function (m, s, l, c) {
+  var e = document.getElementById('err');
+  e.style.display = 'block';
+  e.textContent += m + '  @' + l + ':' + c + '\n';
+};
+</script>
+<script src="three.min.js"></script>
+<script>
+(function () {
+'use strict';
+
+/* ============================================================
+   0. 基础工具
+   ============================================================ */
+var PI = Math.PI, TAU = PI * 2;
+function lerp(a, b, t) { return a + (b - a) * t; }
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function rand(a, b) { return a + Math.random() * (b - a); }
+/* r128 不会自动把 hex 从 sRGB 转线性，不转就会整体发白 */
+function C(h) { return new THREE.Color(h).convertSRGBToLinear(); }
+
+/* 分段平滑插值：pts 是 [[u, value], ...]，u 递增。
+   用 smoothstep 而非 Catmull-Rom，好处是绝不会过冲出负值。 */
+function profileAt(pts, u) {
+  if (u <= pts[0][0]) return pts[0][1];
+  var last = pts[pts.length - 1];
+  if (u >= last[0]) return last[1];
+  for (var i = 0; i < pts.length - 1; i++) {
+    var a = pts[i], b = pts[i + 1];
+    if (u <= b[0]) {
+      var span = b[0] - a[0];
+      var t = span > 0 ? (u - a[0]) / span : 0;
+      var s = t * t * (3 - 2 * t);
+      return a[1] + (b[1] - a[1]) * s;
+    }
+  }
+  return last[1];
+}
+
+/* ============================================================
+   1. 物种参数表
+   u 从 0（吻端）到 1（尾柄）
+   hProfile = 半高包络，wProfile = 半宽包络，都会再乘 height / width
+   belly > 1 表示肚子比背更垂
+   ============================================================ */
+var SPECIES = [
+  {
+    key: 'koi', name: '锦鲤', latin: 'Cyprinus rubrofuscus',
+    len: 1.00, height: 0.150, width: 0.098,
+    belly: 1.16, squash: 0.92, yBias: 0.004,
+    tail: 'veil', dorsal: 'sail', anal: true, pec: 0.85,
+    //                   头       肩      最宽     中段     后段     尾柄
+    hProfile: [[0, 0.06], [0.05, 0.55], [0.14, 0.86], [0.28, 1.00], [0.46, 0.99], [0.62, 0.88], [0.78, 0.62], [0.90, 0.34], [1, 0.16]],
+    wProfile: [[0, 0.05], [0.07, 0.62], [0.18, 0.93], [0.32, 1.00], [0.52, 0.92], [0.70, 0.70], [0.86, 0.40], [1, 0.18]],
+    skin: 'koi',
+    body: '#f6ead9', bodyDark: '#e8c9a8', bellyColor: '#fffaf2',
+    accent: '#e0421f', fin: '#f7d5c2', finRim: '#ff9d76',
+    eye: '#e8b84a'
+  },
+  {
+    key: 'neon', name: '红绿灯鱼', latin: 'Paracheirodon innesi',
+    len: 0.62, height: 0.078, width: 0.050,
+    belly: 1.10, squash: 0.94, yBias: 0.0,
+    tail: 'fork', dorsal: 'ridge', anal: true, pec: 0.7,
+    hProfile: [[0, 0.05], [0.06, 0.58], [0.16, 0.88], [0.30, 1.00], [0.50, 0.96], [0.68, 0.80], [0.84, 0.52], [1, 0.22]],
+    wProfile: [[0, 0.05], [0.08, 0.65], [0.20, 0.96], [0.34, 1.00], [0.56, 0.88], [0.76, 0.60], [1, 0.24]],
+    skin: 'neon',
+    body: '#cfe6ef', bodyDark: '#7f9fb4', bellyColor: '#f2f8fb',
+    accent: '#1f6fe0', accent2: '#e02b2b', fin: '#dcecf6', finRim: '#8fd4ec',
+    eye: '#2a3f52'
+  },
+  {
+    key: 'tang', name: '蓝吊', latin: 'Paracanthurus hepatus',
+    len: 0.86, height: 0.155, width: 0.056,
+    belly: 1.05, squash: 0.86, yBias: 0.0,
+    tail: 'lunate', dorsal: 'ridge', anal: true, pec: 0.9,
+    hProfile: [[0, 0.06], [0.05, 0.60], [0.14, 0.92], [0.28, 1.00], [0.46, 0.98], [0.62, 0.86], [0.80, 0.58], [0.92, 0.30], [1, 0.14]],
+    wProfile: [[0, 0.06], [0.08, 0.66], [0.20, 0.95], [0.34, 1.00], [0.54, 0.86], [0.74, 0.60], [1, 0.20]],
+    skin: 'tang',
+    body: '#1f74d6', bodyDark: '#0e3f86', bellyColor: '#3f96ea',
+    accent: '#0a1a3a', accent2: '#f5d24a', fin: '#e8c33a', finRim: '#2f7fd8',
+    eye: '#0d1c33'
+  },
+  {
+    key: 'angel', name: '神仙鱼', latin: 'Pterophyllum scalare',
+    len: 0.80, height: 0.230, width: 0.042,
+    belly: 1.02, squash: 0.95, yBias: 0.0,
+    tail: 'fan', dorsal: 'tall', anal: true, pec: 1.0,
+    hProfile: [[0, 0.04], [0.06, 0.42], [0.16, 0.72], [0.30, 0.94], [0.42, 1.00], [0.58, 0.97], [0.74, 0.78], [0.88, 0.42], [1, 0.12]],
+    wProfile: [[0, 0.06], [0.10, 0.70], [0.24, 0.96], [0.38, 1.00], [0.58, 0.86], [0.78, 0.58], [1, 0.16]],
+    skin: 'angel',
+    body: '#e6eef2', bodyDark: '#a9bcc9', bellyColor: '#fbfeff',
+    accent: '#3a4a58', accent2: '#f2c85a', fin: '#d5e2ea', finRim: '#9db9cc',
+    eye: '#c8552f'
+  },
+  {
+    key: 'goldfish', name: '金鱼', latin: 'Carassius auratus',
+    len: 0.78, height: 0.185, width: 0.130,
+    belly: 1.26, squash: 0.88, yBias: 0.006,
+    tail: 'veil', dorsal: 'sail', anal: true, pec: 0.95,
+    hProfile: [[0, 0.05], [0.05, 0.52], [0.14, 0.84], [0.26, 0.99], [0.44, 1.00], [0.60, 0.90], [0.76, 0.66], [0.90, 0.36], [1, 0.15]],
+    wProfile: [[0, 0.05], [0.07, 0.58], [0.18, 0.90], [0.30, 1.00], [0.50, 0.90], [0.70, 0.66], [0.86, 0.36], [1, 0.15]],
+    skin: 'goldfish',
+    body: '#f79a1f', bodyDark: '#c85f08', bellyColor: '#ffd98a',
+    accent: '#ff7a12', fin: '#ffc06a', finRim: '#ff8a3d',
+    eye: '#2b1a12'
+  },
+  {
+    key: 'moonfish', name: '月鱼', latin: 'Lampris guttatus',
+    len: 0.92, height: 0.245, width: 0.048,
+    belly: 1.04, squash: 0.90, yBias: 0.0,
+    tail: 'lunate', dorsal: 'sail', anal: true, pec: 1.0,
+    hProfile: [[0, 0.05], [0.06, 0.50], [0.15, 0.80], [0.30, 0.98], [0.44, 1.00], [0.60, 0.94], [0.76, 0.72], [0.90, 0.38], [1, 0.14]],
+    wProfile: [[0, 0.06], [0.09, 0.68], [0.22, 0.95], [0.36, 1.00], [0.56, 0.84], [0.76, 0.56], [1, 0.16]],
+    skin: 'moon',
+    body: '#2f6fa8', bodyDark: '#173f66', bellyColor: '#bcd3e2',
+    accent: '#f0f6fa', accent2: '#e8573a', fin: '#cf4a2e', finRim: '#b8371f',
+    eye: '#12293f'
+  }
+];
+
+/* ============================================================
+   2. 渲染器 / 场景 / 相机
+   ============================================================ */
+var app = document.getElementById('app');
+var renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputEncoding = THREE.sRGBEncoding;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.92;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+app.appendChild(renderer.domElement);
+
+var scene = new THREE.Scene();
+var camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.05, 60);
+camera.position.set(0, 0.28, 3.35);
+camera.lookAt(0, 0.02, 0);
+
+/* 水体背景：竖直渐变贴图 */
+(function makeBackdrop() {
+  var c = document.createElement('canvas');
+  c.width = 4; c.height = 256;
+  var g = c.getContext('2d');
+  var grd = g.createLinearGradient(0, 0, 0, 256);
+  grd.addColorStop(0.00, '#1a6f8e');
+  grd.addColorStop(0.22, '#115570');
+  grd.addColorStop(0.55, '#0a3a4e');
+  grd.addColorStop(0.82, '#072c3c');
+  grd.addColorStop(1.00, '#04191f');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 4, 256);
+  var t = new THREE.CanvasTexture(c);
+  t.encoding = THREE.sRGBEncoding;
+  scene.background = t;
+})();
+
+scene.fog = new THREE.FogExp2(0x0a3a4c, 0.075);
+
+/* 灯光：水面上方的日光 + 环境 + 一点暖侧光 */
+var hemi = new THREE.HemisphereLight(C(0x9fe4ff), C(0x223c46), 0.55);
+scene.add(hemi);
+
+var amb = new THREE.AmbientLight(C(0xffe6c8), 0.26);
+scene.add(amb);
+
+var sun = new THREE.DirectionalLight(C(0xdff4ff), 1.28);
+sun.position.set(1.4, 4.4, 2.2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.camera.left = -3.4;
+sun.shadow.camera.right = 3.4;
+sun.shadow.camera.top = 2.4;
+sun.shadow.camera.bottom = -2.4;
+sun.shadow.camera.near = 0.5;
+sun.shadow.camera.far = 14;
+sun.shadow.bias = -0.0015;
+sun.shadow.normalBias = 0.02;
+scene.add(sun);
+
+var fill = new THREE.DirectionalLight(C(0x7fd8f0), 0.45);
+fill.position.set(-2.6, 0.8, 1.4);
+scene.add(fill);
+
+var rim = new THREE.DirectionalLight(C(0x6fd0f0), 0.85);
+rim.position.set(0.4, -1.2, -3.0);
+scene.add(rim);
+
+/* ============================================================
+   3. 程序化贴图
+   ============================================================ */
+
+/* 3.1 鳞片凹凸：cycloid 圆鳞，画成一道道弧脊 */
+var scaleBumpTex = (function () {
+  var W = 512, H = 256;
+  var c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  var g = c.getContext('2d');
+  g.fillStyle = '#808080';
+  g.fillRect(0, 0, W, H);
+
+  var rows = 14, cols = 22;
+  var rx = W / cols, ry = H / rows;
+
+  for (var r = 0; r < rows; r++) {
+    for (var k = 0; k < cols; k++) {
+      var cx = k * rx + (r % 2 ? rx * 0.5 : 0);
+      var cy = r * ry;
+      var rad = rx * 0.72;
+
+      // 鳞片下缘压暗（凹），上缘提亮（凸）
+      g.beginPath();
+      g.arc(cx, cy, rad, PI * 0.08, PI * 0.92);
+      g.strokeStyle = 'rgba(255,255,255,0.55)';
+      g.lineWidth = 2.6;
+      g.stroke();
+
+      g.beginPath();
+      g.arc(cx, cy - ry * 0.52, rad * 0.94, PI * 0.12, PI * 0.88);
+      g.strokeStyle = 'rgba(0,0,0,0.42)';
+      g.lineWidth = 2.4;
+      g.stroke();
+    }
+  }
+  var t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(1, 1);
+  t.encoding = THREE.LinearEncoding;
+  return t;
+})();
+
+/* 3.2 通用绘制辅助 */
+function wobbleBlob(g, cx, cy, r, seed, irregular) {
+  var n = 11;
+  g.beginPath();
+  for (var i = 0; i <= n; i++) {
+    var a = (i / n) * TAU;
+    var w = 1 + Math.sin(a * 3 + seed) * irregular + Math.sin(a * 5 - seed * 1.7) * irregular * 0.55;
+    var x = cx + Math.cos(a) * r * w;
+    var y = cy + Math.sin(a) * r * w * 0.82;
+    if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+  }
+  g.closePath();
+}
+
+/* 3.3 皮肤贴图：x 轴 = 沿体长（0 头 → 1 尾），y 轴 = 绕体一周（0 背 → 0.5 腹 → 1 背） */
+function paintSkin(spec) {
+  var W = 1024, H = 512;
+  var c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  var g = c.getContext('2d');
+
+  /* 基础：背深腹浅的绕体渐变（重复一次，上下对称） */
+  var band = g.createLinearGradient(0, 0, 0, H);
+  band.addColorStop(0.00, spec.bodyDark);
+  band.addColorStop(0.20, spec.body);
+  band.addColorStop(0.50, spec.bellyColor);
+  band.addColorStop(0.80, spec.body);
+  band.addColorStop(1.00, spec.bodyDark);
+  g.fillStyle = band;
+  g.fillRect(0, 0, W, H);
+
+  /* 沿体长方向再压一层：头部提亮、尾柄收暗，增强体积 */
+  var alongG = g.createLinearGradient(0, 0, W, 0);
+  alongG.addColorStop(0.00, 'rgba(255,255,255,0.10)');
+  alongG.addColorStop(0.18, 'rgba(255,255,255,0.05)');
+  alongG.addColorStop(0.55, 'rgba(0,0,0,0)');
+  alongG.addColorStop(0.88, 'rgba(0,0,0,0.16)');
+  alongG.addColorStop(1.00, 'rgba(0,0,0,0.26)');
+  g.fillStyle = alongG;
+  g.fillRect(0, 0, W, H);
+
+  var painter = SKIN_PAINTERS[spec.skin];
+  if (painter) painter(g, W, H, spec);
+
+  /* 鳞片明暗：沿体轴排列的月牙形鳞，亮边朝头、暗边朝尾 */
+  (function scaleShading() {
+    var rows = 24, cols = 42;
+    var rx = W / cols, ry = H / rows;
+    g.save();
+    g.globalAlpha = 0.115;
+    g.lineWidth = Math.max(1.1, W / 1000);
+    for (var r = 0; r < rows; r++) {
+      for (var c = 5; c < cols; c++) {
+        var cx = c * rx + (r % 2 ? rx * 0.5 : 0);
+        var cy = r * ry + ry * 0.5;
+        // 亮边（朝向头部）
+        g.strokeStyle = 'rgba(255,255,255,0.85)';
+        g.beginPath();
+        g.arc(cx, cy, rx * 0.55, PI * 0.5, PI * 1.5);
+        g.stroke();
+        // 暗边（朝向尾部，形成叠压阴影）
+        g.strokeStyle = 'rgba(20,26,34,0.55)';
+        g.beginPath();
+        g.arc(cx + rx * 0.26, cy, rx * 0.55, PI * 0.5, PI * 1.5);
+        g.stroke();
+      }
+    }
+    g.restore();
+  })();
+
+  /* 侧线：一条断续的浅色细线 */
+  (function lateralLine() {
+    g.save();
+    g.globalAlpha = 0.22;
+    g.strokeStyle = 'rgba(255,255,255,0.9)';
+    g.lineWidth = Math.max(1.2, W / 900);
+    [0.245, 0.755].forEach(function (v) {
+      g.beginPath();
+      var y0 = v * H;
+      g.moveTo(W * 0.10, y0);
+      g.quadraticCurveTo(W * 0.55, y0 + H * 0.02, W * 0.92, y0 - H * 0.01);
+      g.stroke();
+    });
+    g.restore();
+  })();
+
+  /* 嘴：吻端深缝（贴图包裹后正好绕成一张嘴）+ 上唇高光 */
+  g.strokeStyle = 'rgba(34,20,16,0.50)';
+  g.lineWidth = 5;
+  g.beginPath();
+  g.moveTo(W * 0.010, H * 0.435);
+  g.quadraticCurveTo(W * 0.042, H * 0.50, W * 0.010, H * 0.565);
+  g.stroke();
+
+  g.strokeStyle = 'rgba(255,244,226,0.30)';
+  g.lineWidth = 3;
+  g.beginPath();
+  g.moveTo(W * 0.016, H * 0.405);
+  g.quadraticCurveTo(W * 0.052, H * 0.452, W * 0.022, H * 0.472);
+  g.stroke();
+
+  /* 鼻孔 */
+  g.fillStyle = 'rgba(40,26,20,0.30)';
+  [0.44, 0.56].forEach(function (v) {
+    g.beginPath();
+    g.arc(W * 0.062, H * v, 2.6, 0, TAU);
+    g.fill();
+  });
+
+  /* 腮盖：头部一条深弧 + 一点金属反光 */
+  var gx = W * 0.135;
+  g.strokeStyle = 'rgba(12,22,32,0.30)';
+  g.lineWidth = 6;
+  g.beginPath();
+  g.arc(gx, H * 0.5, H * 0.30, -PI * 0.34, PI * 0.34);
+  g.stroke();
+
+  var gillGrd = g.createRadialGradient(gx + 8, H * 0.5, 2, gx + 8, H * 0.5, H * 0.2);
+  gillGrd.addColorStop(0, 'rgba(255,240,210,0.20)');
+  gillGrd.addColorStop(1, 'rgba(255,240,210,0)');
+  g.fillStyle = gillGrd;
+  g.beginPath();
+  g.arc(gx + 8, H * 0.5, H * 0.2, 0, TAU);
+  g.fill();
+
+  var t = new THREE.CanvasTexture(c);
+  t.encoding = THREE.sRGBEncoding;
+  t.anisotropy = 4;
+  return t;
+}
+
+/* 3.4 各物种花纹 */
+var SKIN_PAINTERS = {
+  /* 锦鲤：白底红斑 + 背部微金 */
+  koi: function (g, W, H, spec) {
+    var patches = [
+      [0.20, 0.30, 0.17], [0.33, 0.68, 0.15], [0.47, 0.22, 0.19],
+      [0.58, 0.62, 0.14], [0.72, 0.34, 0.13], [0.86, 0.72, 0.10],
+      [0.40, 0.46, 0.11]
+    ];
+    g.save();
+    for (var i = 0; i < patches.length; i++) {
+      var p = patches[i];
+      wobbleBlob(g, p[0] * W, p[1] * H, p[2] * H * 1.35, i * 2.3, 0.26);
+      var grd = g.createRadialGradient(p[0] * W, p[1] * H, 2, p[0] * W, p[1] * H, p[2] * H * 1.4);
+      grd.addColorStop(0, spec.accent);
+      grd.addColorStop(0.72, spec.accent);
+      grd.addColorStop(1, 'rgba(224,66,31,0)');
+      g.fillStyle = grd;
+      g.fill();
+    }
+    // 背部一层薄金，模拟鳞片反光
+    var gold = g.createLinearGradient(0, 0, 0, H);
+    gold.addColorStop(0, 'rgba(255,214,140,0.30)');
+    gold.addColorStop(0.22, 'rgba(255,214,140,0.06)');
+    gold.addColorStop(0.5, 'rgba(255,214,140,0)');
+    gold.addColorStop(0.78, 'rgba(255,214,140,0.06)');
+    gold.addColorStop(1, 'rgba(255,214,140,0.30)');
+    g.fillStyle = gold;
+    g.fillRect(0, 0, W, H);
+    g.restore();
+  },
+
+  /* 红绿灯：蓝绿荧光侧带 + 后半段红带 */
+  neon: function (g, W, H, spec) {
+    // 荧光蓝带（侧面 = y 0.18 与 0.82 两处）
+    [0.20, 0.80].forEach(function (v) {
+      var y = v * H;
+      var grd = g.createLinearGradient(0, y - H * 0.075, 0, y + H * 0.075);
+      grd.addColorStop(0, 'rgba(60,200,235,0)');
+      grd.addColorStop(0.5, 'rgba(96,232,255,0.95)');
+      grd.addColorStop(1, 'rgba(60,200,235,0)');
+      g.fillStyle = grd;
+      g.fillRect(W * 0.06, y - H * 0.075, W * 0.80, H * 0.15);
+    });
+    // 后半段红带
+    [0.30, 0.70].forEach(function (v) {
+      var y = v * H;
+      var grd = g.createLinearGradient(0, y - H * 0.06, 0, y + H * 0.06);
+      grd.addColorStop(0, 'rgba(210,30,30,0)');
+      grd.addColorStop(0.5, 'rgba(224,43,43,0.85)');
+      grd.addColorStop(1, 'rgba(210,30,30,0)');
+      g.fillStyle = grd;
+      g.fillRect(W * 0.52, y - H * 0.06, W * 0.40, H * 0.12);
+    });
+  },
+
+  /* 蓝吊：深蓝底 + 黑色"调色盘"纹 + 黄尾 */
+  tang: function (g, W, H, spec) {
+    g.fillStyle = 'rgba(10,26,58,0.90)';
+    // 背部大块黑斑（侧面偏上）
+    [0.24, 0.76].forEach(function (v) {
+      wobbleBlob(g, W * 0.52, v * H, H * 0.20, 1.4, 0.16);
+      g.fill();
+    });
+    // 体侧一道深色横带
+    [0.27, 0.73].forEach(function (v) {
+      g.fillStyle = 'rgba(8,20,46,0.55)';
+      g.fillRect(W * 0.10, v * H - H * 0.025, W * 0.62, H * 0.05);
+    });
+    // 尾柄黄
+    var yg = g.createLinearGradient(W * 0.80, 0, W, 0);
+    yg.addColorStop(0, 'rgba(245,210,74,0)');
+    yg.addColorStop(1, 'rgba(245,210,74,0.92)');
+    g.fillStyle = yg;
+    g.fillRect(W * 0.80, 0, W * 0.20, H);
+  },
+
+  /* 神仙鱼：银白底 + 三条竖黑带 + 金色头顶 */
+  angel: function (g, W, H, spec) {
+    [0.22, 0.44, 0.66].forEach(function (u, i) {
+      var x0 = u * W, wdt = W * (i === 1 ? 0.055 : 0.045);
+      var grd = g.createLinearGradient(x0 - wdt, 0, x0 + wdt, 0);
+      grd.addColorStop(0, 'rgba(58,74,88,0)');
+      grd.addColorStop(0.5, 'rgba(58,74,88,0.86)');
+      grd.addColorStop(1, 'rgba(58,74,88,0)');
+      g.fillStyle = grd;
+      g.fillRect(x0 - wdt, 0, wdt * 2, H);
+    });
+    var gold = g.createLinearGradient(0, 0, 0, H * 0.18);
+    gold.addColorStop(0, 'rgba(242,200,90,0.75)');
+    gold.addColorStop(1, 'rgba(242,200,90,0)');
+    g.fillStyle = gold;
+    g.fillRect(0, 0, W, H * 0.18);
+    g.fillStyle = 'rgba(242,200,90,0.55)';
+    g.fillRect(0, H * 0.82, W, H * 0.18);
+  },
+
+  /* 金鱼：橙金渐变 + 腹部奶油 + 头部略深 */
+  goldfish: function (g, W, H, spec) {
+    var head = g.createLinearGradient(0, 0, W * 0.22, 0);
+    head.addColorStop(0, 'rgba(200,95,8,0.55)');
+    head.addColorStop(1, 'rgba(200,95,8,0)');
+    g.fillStyle = head;
+    g.fillRect(0, 0, W * 0.22, H);
+    // 背脊高光
+    var top = g.createLinearGradient(0, 0, 0, H * 0.30);
+    top.addColorStop(0, 'rgba(255,232,170,0.55)');
+    top.addColorStop(1, 'rgba(255,232,170,0)');
+    g.fillStyle = top;
+    g.fillRect(0, 0, W, H * 0.30);
+  },
+
+  /* 月鱼：深蓝背 + 银白腹 + 白色圆斑 + 红鳍根 */
+  moon: function (g, W, H, spec) {
+    for (var i = 0; i < 46; i++) {
+      var x = Math.random() * W;
+      var y = H * 0.30 + Math.random() * H * 0.30;
+      var r = H * rand(0.012, 0.032);
+      g.beginPath();
+      g.arc(x, y, r, 0, TAU);
+      g.fillStyle = 'rgba(240,246,250,' + rand(0.55, 0.95).toFixed(2) + ')';
+      g.fill();
+    }
+    var belly = g.createLinearGradient(0, H * 0.42, 0, H * 0.62);
+    belly.addColorStop(0, 'rgba(188,211,226,0)');
+    belly.addColorStop(1, 'rgba(188,211,226,0.85)');
+    g.fillStyle = belly;
+    g.fillRect(0, H * 0.42, W, H * 0.16);
+  }
+};
+
+/* ============================================================
+   4. 鱼身几何：沿体长扫掠椭圆截面（loft）
+   ============================================================ */
+function buildBody(spec) {
+  var NU = 60, NV = 32;
+  var pos = [], uv = [], idx = [];
+  var L = spec.len, halfL = L * 0.5;
+
+  for (var i = 0; i <= NU; i++) {
+    var u = i / NU;
+    var x = halfL - u * L;
+    var hn = profileAt(spec.hProfile, u);
+    var wn = profileAt(spec.wProfile, u);
+    var h = hn * spec.height;
+    var w = wn * spec.width;
+    var yb = spec.yBias * hn;
+
+    for (var j = 0; j <= NV; j++) {
+      var v = j / NV;
+      var a = v * TAU;
+      var ca = Math.cos(a), sa = Math.sin(a);
+      // 肚子比背更垂
+      var hh = h * (ca < 0 ? spec.belly : 1);
+      var e = spec.squash;
+      var y = (ca < 0 ? -1 : 1) * Math.pow(Math.abs(ca), e) * hh + yb;
+      var z = (sa < 0 ? -1 : 1) * Math.pow(Math.abs(sa), e) * w;
+      pos.push(x, y, z);
+      uv.push(u, v);
+    }
+  }
+
+  for (var i2 = 0; i2 < NU; i2++) {
+    for (var j2 = 0; j2 < NV; j2++) {
+      var A = i2 * (NV + 1) + j2;
+      var B = A + NV + 1;
+      idx.push(A, B, A + 1);
+      idx.push(B, B + 1, A + 1);
+    }
+  }
+
+  // 两端封口：加一个中心点做扇形
+  function cap(ringStart, dirSign) {
+    var base = pos.length / 3;
+    var cx = 0, cy = 0, cz = 0;
+    for (var k = 0; k < NV; k++) {
+      cx += pos[(ringStart + k) * 3];
+      cy += pos[(ringStart + k) * 3 + 1];
+      cz += pos[(ringStart + k) * 3 + 2];
+    }
+    cx /= NV; cy /= NV; cz /= NV;
+    pos.push(cx, cy, cz);
+    var cu = (ringStart === 0) ? 0 : 1;
+    uv.push(cu, 0.5);
+    for (var k2 = 0; k2 < NV; k2++) {
+      var a1 = ringStart + k2, a2 = ringStart + k2 + 1;
+      if (dirSign > 0) idx.push(base, a1, a2);
+      else idx.push(base, a2, a1);
+    }
+  }
+  cap(0, -1);                  // 吻端朝 +x
+  cap(NU * (NV + 1), 1);       // 尾端朝 -x
+
+  var g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+/* ============================================================
+   5. 鳍：Shape 画轮廓 → 烘焙到体坐标
+   ============================================================ */
+function shapeToGeom(shape, mtx, mode, ref) {
+  var g = new THREE.ShapeGeometry(shape, 16);
+  if (mtx) g.applyMatrix4(mtx);
+  g.computeBoundingBox();
+  var bb = g.boundingBox;
+  var pos = g.attributes.position;
+  var col = new Float32Array(pos.count * 3);
+
+  var absMin = Math.min(Math.abs(bb.min.y), Math.abs(bb.max.y));
+  var absMax = Math.max(Math.abs(bb.min.y), Math.abs(bb.max.y));
+  var spanX = Math.max(1e-5, bb.max.x - bb.min.x);
+  var spanY = Math.max(1e-5, absMax - absMin);
+
+  for (var i = 0; i < pos.count; i++) {
+    var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    var t;
+    if (mode === 'x') {
+      t = (bb.max.x - x) / spanX;                 // 尾鳍：越远离根部越亮
+    } else if (mode === 'y') {
+      t = (Math.abs(y) - absMin) / spanY;         // 背/臀鳍：根贴近体表
+    } else {
+      var dx = x - ref.x, dy = y - ref.y, dz = z - ref.z;
+      t = Math.sqrt(dx * dx + dy * dy + dz * dz) / Math.max(1e-5, ref.len);
+    }
+    t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    // 根部暗（贴合身体、被遮光），边缘亮（薄、透光）
+    var sh = 0.52 + 0.48 * Math.pow(t, 0.75);
+    col[i * 3] = sh; col[i * 3 + 1] = sh; col[i * 3 + 2] = sh;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+
+/* 体表参考点：u 处的背线（side > 0）或腹线（side < 0）的 y 值 */
+function bodyEdgeY(spec, u, side) {
+  var hn = profileAt(spec.hProfile, u);
+  var h = hn * spec.height;
+  return (side > 0 ? h : -h * spec.belly) + spec.yBias * hn;
+}
+
+/* 尾鳍参数：len = 尾长 / 体长，hh = 尾高 / 最大半高，notch = 中缝缺口深度 */
+var TAIL_CFG = {
+  veil:   { len: 0.34, hh: 1.08, notch: 0.06 },
+  lunate: { len: 0.28, hh: 1.20, notch: 0.58 },
+  fork:   { len: 0.24, hh: 1.00, notch: 0.50 },
+  fan:    { len: 0.26, hh: 1.15, notch: 0.04 }
+};
+
+function buildTail(spec) {
+  var L = spec.len, halfL = L * 0.5, H = spec.height;
+  var cfg = TAIL_CFG[spec.tail] || TAIL_CFG.fan;
+  var hs = Math.max(profileAt(spec.hProfile, 1), 0.07) * H * 1.15;  // 尾柄半高（略粗，让尾根与身体叠合）
+  var tl = cfg.len * L;
+  var th = cfg.hh * H;
+  var x0 = -halfL + L * 0.035;   // 向体内伸一点，避免看到接缝
+  var xTip = x0 - tl;
+  var xNotch = x0 - tl * (1 - cfg.notch);
+
+  var s = new THREE.Shape();
+  s.moveTo(x0, hs);
+  // 上叶外缘
+  s.bezierCurveTo(x0 - tl * 0.18, th * 1.02, x0 - tl * 0.60, th * 1.06, xTip, th * 0.80);
+  // 上叶内缘 → 中缝（缺口越深越像叉尾）
+  s.quadraticCurveTo(x0 - tl * 0.80, th * 0.34, xNotch, 0);
+  // 下叶
+  s.quadraticCurveTo(x0 - tl * 0.80, -th * 0.34, xTip, -th * 0.80);
+  s.bezierCurveTo(x0 - tl * 0.60, -th * 1.06, x0 - tl * 0.18, -th * 1.02, x0, -hs);
+  s.closePath();
+  return shapeToGeom(s, null, 'x');
+}
+
+/* 背鳍 / 臀鳍：底边贴着体表采样，外缘是一条前高后低的弧 */
+var DORSAL_CFG = {
+  sail:  { u0: 0.20, u1: 0.74, h: 0.58, bias: 0.50 },
+  tall:  { u0: 0.20, u1: 0.84, h: 0.92, bias: 0.62 },
+  ridge: { u0: 0.22, u1: 0.86, h: 0.34, bias: 0.50 }
+};
+
+function buildDorsal(spec, sign) {
+  var L = spec.len, halfL = L * 0.5, H = spec.height;
+  var up = sign > 0;
+  var u0, u1, fh, bias;
+
+  if (up) {
+    var cfg = DORSAL_CFG[spec.dorsal] || DORSAL_CFG.ridge;
+    u0 = cfg.u0; u1 = cfg.u1; fh = cfg.h * H; bias = cfg.bias;
+  } else {
+    u0 = 0.58; u1 = 0.85; fh = 0.34 * H; bias = 0.58;
+  }
+
+  var n = 12, i, u, t;
+  var xs = [], ys = [];
+  for (i = 0; i <= n; i++) {
+    u = lerp(u0, u1, i / n);
+    xs.push(halfL - u * L);
+    ys.push(bodyEdgeY(spec, u, sign) * 0.82);
+  }
+
+  var s = new THREE.Shape();
+  s.moveTo(xs[0], ys[0]);
+  for (i = 1; i <= n; i++) s.lineTo(xs[i], ys[i]);
+  for (i = n; i >= 0; i--) {
+    t = i / n;
+    var peak = Math.pow(Math.sin(PI * Math.pow(t, bias)), 0.72);
+    s.lineTo(xs[i], ys[i] + sign * fh * peak);
+  }
+  s.closePath();
+  return shapeToGeom(s, null, 'y');
+}
+
+/* 胸鳍：肩侧小扇，向后外侧展开 */
+function buildPectoral(spec, side) {
+  var L = spec.len, halfL = L * 0.5, H = spec.height;
+  var u = 0.245;
+  var x = halfL - u * L;
+  var y = -profileAt(spec.hProfile, u) * spec.height * 0.14;
+  var z = profileAt(spec.wProfile, u) * spec.width * 0.90;
+
+  var len = Math.min(L * 0.185, H * 1.7) * spec.pec;
+  var wid = len * 0.40;
+
+  var s = new THREE.Shape();
+  s.moveTo(0, 0);
+  s.quadraticCurveTo(-len * 0.35, wid * 0.78, -len, wid * 0.06);
+  s.quadraticCurveTo(-len * 0.45, -wid * 0.60, 0, 0);
+  s.closePath();
+
+  var m = new THREE.Matrix4().makeTranslation(x, y, z * side);
+  m.multiply(new THREE.Matrix4().makeRotationY(side * 0.92));
+  m.multiply(new THREE.Matrix4().makeRotationX(-PI * 0.5 * 0.88));
+  return shapeToGeom(s, m, 'd', { x: x, y: y, z: z * side, len: len * 1.05 });
+}
+
+/* ============================================================
+   6. 摆尾：注入顶点着色器（沿体长相位延迟的正弦波）
+   ============================================================ */
+function applySwim(mat, uni) {
+  mat.onBeforeCompile = function (shader) {
+    shader.uniforms.uTime = uni.uTime;
+    shader.uniforms.uAmp = uni.uAmp;
+    shader.uniforms.uPhase = uni.uPhase;
+    shader.uniforms.uHalf = uni.uHalf;
+    shader.uniforms.uLen = uni.uLen;
+    shader.vertexShader = [
+      'uniform float uTime;',
+      'uniform float uAmp;',
+      'uniform float uPhase;',
+      'uniform float uHalf;',
+      'uniform float uLen;',
+      shader.vertexShader
+    ].join('\n');
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      [
+        '#include <begin_vertex>',
+        'float swayT = clamp((uHalf - transformed.x) / uLen, 0.0, 1.0);',
+        'float swayEnv = pow(swayT, 1.65);',
+        'float swayW = sin(uTime * 5.0 + uPhase - swayT * 2.7);',
+        'transformed.z += swayW * uAmp * swayEnv;',
+        'transformed.x -= (1.0 - cos(uTime * 5.0 + uPhase - swayT * 2.7)) * uAmp * 0.22 * swayEnv;'
+      ].join('\n')
+    );
+  };
+  /* 不要自定义 customProgramCacheKey：
+     three 默认的 cacheKey 已经包含 map / bumpMap 等特征。
+     如果强行让 body 与 fin 共用同一个 key，第二个材质会复用第一个的
+     程序，uniform 位置全部错位，渲染时直接抛 uniform3fv 类型错误。 */
+}
+
+/* ============================================================
+   7. 造一条鱼（几何与贴图按品种缓存，材质每条独立 → 摆尾相位互不干扰）
+   ============================================================ */
+var PARTS_CACHE = {};
+
+function getParts(sp) {
+  if (PARTS_CACHE[sp]) return PARTS_CACHE[sp];
+  var spec = SPECIES[sp];
+  var p = {
+    body: buildBody(spec),
+    skin: paintSkin(spec),
+    tail: buildTail(spec),
+    dorsal: buildDorsal(spec, 1),
+    anal: spec.anal ? buildDorsal(spec, -1) : null,
+    pecL: buildPectoral(spec, 1),
+    pecR: buildPectoral(spec, -1)
+  };
+  PARTS_CACHE[sp] = p;
+  return p;
+}
+
+/* 眼睛：虹膜 + 瞳孔 + 高光，单独成组方便定位 */
+function buildEye(spec, eyeR, side) {
+  var grp = new THREE.Group();
+
+  var iris = new THREE.Mesh(
+    new THREE.SphereGeometry(eyeR, 16, 12),
+    new THREE.MeshPhysicalMaterial({
+      color: C(spec.eye), roughness: 0.14, metalness: 0.30, clearcoat: 1
+    })
+  );
+  grp.add(iris);
+
+  var pupil = new THREE.Mesh(
+    new THREE.SphereGeometry(eyeR * 0.80, 14, 10),
+    new THREE.MeshStandardMaterial({ color: C(0x040609), roughness: 0.06, metalness: 0.3 })
+  );
+  pupil.position.set(0, 0, side * eyeR * 0.44);
+  pupil.scale.set(0.94, 1, 0.92);
+  grp.add(pupil);
+
+  var glint = new THREE.Mesh(
+    new THREE.SphereGeometry(eyeR * 0.17, 8, 6),
+    new THREE.MeshBasicMaterial({ color: 0xffffff })
+  );
+  glint.position.set(-eyeR * 0.14, eyeR * 0.36, side * eyeR * 0.84);
+  grp.add(glint);
+
+  return grp;
+}
+
+/* 一条鱼的模型（纯视觉，不含行为） */
+function createFishModel(sp) {
+  var spec = SPECIES[sp];
+  var parts = getParts(sp);
+  var group = new THREE.Group();
+  var halfL = spec.len * 0.5;
+
+  var uni = {
+    uTime: { value: 0 },
+    uAmp: { value: spec.len * 0.050 },
+    uPhase: { value: Math.random() * TAU },
+    uHalf: { value: halfL },
+    uLen: { value: spec.len }
+  };
+
+  /* 身体：湿润、带清漆，鳞片靠 bump */
+  var bodyMat = new THREE.MeshPhysicalMaterial({
+    map: parts.skin,
+    bumpMap: scaleBumpTex,
+    bumpScale: 0.007,
+    roughness: 0.36,
+    metalness: 0.06,
+    clearcoat: 0.42,
+    clearcoatRoughness: 0.16,
+    reflectivity: 0.7
+  });
+  applySwim(bodyMat, uni);
+  group.add(new THREE.Mesh(parts.body, bodyMat));
+
+  /* 鳍：半透明薄膜，根部暗、边缘亮（顶点色） */
+  var finMat = new THREE.MeshPhysicalMaterial({
+    color: C(spec.fin),
+    vertexColors: true,
+    roughness: 0.36,
+    metalness: 0.02,
+    transparent: true,
+    opacity: 0.80,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    emissive: C(spec.fin),
+    emissiveIntensity: 0.05,
+    clearcoat: 0.25,
+    clearcoatRoughness: 0.3
+  });
+  applySwim(finMat, uni);
+
+  group.add(new THREE.Mesh(parts.tail, finMat));
+  group.add(new THREE.Mesh(parts.dorsal, finMat));
+  if (parts.anal) group.add(new THREE.Mesh(parts.anal, finMat));
+  group.add(new THREE.Mesh(parts.pecL, finMat));
+  group.add(new THREE.Mesh(parts.pecR, finMat));
+  finMat.shadowSide = THREE.DoubleSide;
+
+  /* 眼睛 */
+  var uEye = 0.135;
+  var ex = halfL - uEye * spec.len;
+  var eh = profileAt(spec.hProfile, uEye) * spec.height;
+  var ew = profileAt(spec.wProfile, uEye) * spec.width;
+  var eyeR = Math.min(eh, ew) * 0.30;
+
+  [1, -1].forEach(function (side) {
+    var e = buildEye(spec, eyeR, side);
+    e.position.set(ex, eh * 0.26, ew * side * 0.90);
+    group.add(e);
+  });
+
+  group.traverse(function (o) {
+    if (o.isMesh) {
+      o.castShadow = true;
+      o.receiveShadow = true;
+    }
+  });
+
+  return { group: group, uni: uni, bodyMat: bodyMat, finMat: finMat };
+}
+
+function disposeModel(model) {
+  model.bodyMat.dispose();
+  model.finMat.dispose();
+  model.group.traverse(function (o) {
+    if (o.isMesh && o.material && o.material !== model.bodyMat && o.material !== model.finMat) {
+      o.material.dispose();
+    }
+  });
+}
+
+/* 一条鱼 = 位置/朝向容器 + 模型 */
+function createFish(sp, isHero) {
+  var root = new THREE.Group();
+  var mount = new THREE.Group();
+  root.add(mount);
+
+  var model = createFishModel(sp);
+  mount.add(model.group);
+
+  root.userData = {
+    sp: sp,
+    hero: !!isHero,
+    model: model,
+    uni: model.uni,
+    mount: mount,
+    vel: new THREE.Vector3(rand(-0.12, 0.12), rand(-0.03, 0.03), rand(-0.12, 0.12)),
+    maxSpeed: 0.30 + SPECIES[sp].len * 0.16,
+    boost: 0,
+    eatPulse: 0,
+    wanderT: rand(0, TAU),
+    scale: isHero ? 1 : rand(0.62, 0.86)
+  };
+  root.scale.setScalar(root.userData.scale);
+
+  root.traverse(function (o) {
+    if (o.isMesh) o.userData.agent = root;
+  });
+
+  scene.add(root);
+  return root;
+}
+
+/* 变身：换一个品种的模型，保留位置与运动状态 */
+function transformFishTo(f, sp) {
+  var ud = f.userData;
+  if (ud.sp === sp) return;
+  ud.mount.remove(ud.model.group);
+  disposeModel(ud.model);
+
+  var m = createFishModel(sp);
+  ud.mount.add(m.group);
+  m.group.traverse(function (o) {
+    if (o.isMesh) o.userData.agent = f;
+  });
+
+  ud.model = m;
+  ud.uni = m.uni;
+  ud.sp = sp;
+  ud.maxSpeed = 0.30 + SPECIES[sp].len * 0.16;
+  ud.eatPulse = 1;
+}
+
+/* ============================================================
+   8. 水下环境
+   ============================================================ */
+/* 环境共享的 uniform */
+var ENV_U = {
+  uTime: { value: 0 },
+  uCaustic: { value: 1.0 }
+};
+
+/* 焦散：注入标准材质的片元着色器（4 次三角迭代，经典水下光斑公式） */
+var CAUSTIC_GLSL = [
+  'float causticPattern(vec2 uv, float time) {',
+  '  vec2 p = mod(uv * 6.2831853, 6.2831853) - 250.0;',
+  '  vec2 i = vec2(p);',
+  '  float c = 1.0;',
+  '  float inten = 0.005;',
+  '  for (int n = 0; n < 4; n++) {',
+  '    float t = time * (1.0 - (3.5 / float(n + 1)));',
+  '    i = p + vec2(cos(t - i.x) + sin(t + i.y), sin(t - i.y) + cos(t + i.x));',
+  '    c += 1.0 / length(vec2(p.x / (sin(i.x + t) / inten), p.y / (cos(i.y + t) / inten)));',
+  '  }',
+  '  c /= 4.0;',
+  '  c = 1.17 - pow(c, 1.4);',
+  '  return pow(abs(c), 8.0);',
+  '}'
+].join('\n');
+
+function applyCaustics(mat, scale, strength, colorA, colorB) {
+  mat.onBeforeCompile = function (sh) {
+    sh.uniforms.uTime = ENV_U.uTime;
+    sh.uniforms.uCaustic = ENV_U.uCaustic;
+    sh.vertexShader = 'varying vec3 vWPos;\n' + sh.vertexShader;
+    sh.vertexShader = sh.vertexShader.replace(
+      '#include <worldpos_vertex>',
+      '#include <worldpos_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;'
+    );
+    sh.fragmentShader = [
+      'uniform float uTime;',
+      'uniform float uCaustic;',
+      'varying vec3 vWPos;',
+      CAUSTIC_GLSL,
+      sh.fragmentShader
+    ].join('\n');
+    sh.fragmentShader = sh.fragmentShader.replace(
+      '#include <dithering_fragment>',
+      [
+        'float ca = causticPattern(vWPos.xz * ' + scale.toFixed(4) + ', uTime * 0.72);',
+        'vec3 caCol = mix(' + colorA + ', ' + colorB + ', 0.45);',
+        'gl_FragColor.rgb += caCol * ca * ' + strength.toFixed(3) + ' * uCaustic;',
+        '#include <dithering_fragment>'
+      ].join('\n')
+    );
+  };
+}
+
+/* ===== 水下环境：沙地 / 岩石 / 水草 / 悬浮颗粒 / 光柱 ===== */
+
+/* 沙地（带焦散） */
+(function buildSand() {
+  var g = new THREE.PlaneGeometry(26, 20, 110, 84);
+  var pos = g.attributes.position;
+  for (var i = 0; i < pos.count; i++) {
+    var x = pos.getX(i), y = pos.getY(i);
+    var z = Math.sin(x * 1.45) * 0.05
+      + Math.sin(y * 1.05 + 1.7) * 0.07
+      + Math.sin(x * 3.2 + y * 2.3) * 0.024
+      + Math.sin(x * 0.45 - y * 0.62) * 0.09;
+    pos.setZ(i, z);
+  }
+  g.computeVertexNormals();
+
+  var mat = new THREE.MeshStandardMaterial({
+    color: C(0x8a7a60), roughness: 0.97, metalness: 0.0
+  });
+  applyCaustics(mat, 0.30, 0.85, 'vec3(0.35,0.85,1.0)', 'vec3(0.05,0.30,0.55)');
+  var mesh = new THREE.Mesh(g, mat);
+  mesh.rotation.x = -PI * 0.5;
+  mesh.position.y = -0.92;
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+})();
+
+/* 岩石 */
+(function buildRocks() {
+  var mat = new THREE.MeshStandardMaterial({
+    color: C(0x4c473e), roughness: 0.93, metalness: 0.06
+  });
+  applyCaustics(mat, 0.34, 0.55, 'vec3(0.35,0.85,1.0)', 'vec3(0.05,0.30,0.55)');
+
+  var spots = [
+    [-1.9, -0.86, -1.3, 0.42], [1.5, -0.88, -1.9, 0.55],
+    [2.3, -0.87, 0.6, 0.30], [-2.6, -0.88, 0.9, 0.34],
+    [0.15, -0.90, -2.6, 0.48], [-0.9, -0.90, 1.6, 0.26]
+  ];
+  spots.forEach(function (s, i) {
+    var r = s[3];
+    var geo = new THREE.DodecahedronGeometry(r, 0);
+    var p = geo.attributes.position;
+    for (var k = 0; k < p.count; k++) {
+      var nx = p.getX(k), ny = p.getY(k), nz = p.getZ(k);
+      var j = 1 + Math.sin(nx * 9 + i) * 0.12 + Math.cos(nz * 7 + i * 2) * 0.10;
+      p.setXYZ(k, nx * j, ny * j * 0.68, nz * j);
+    }
+    geo.computeVertexNormals();
+    var m = new THREE.Mesh(geo, mat);
+    m.position.set(s[0], s[1], s[2]);
+    m.rotation.set(rand(0, 1), rand(0, 6), rand(0, 1));
+    scene.add(m);
+  });
+})();
+
+/* 水草：叶片状窄带，按高度平方弯曲 */
+var plantMat = null;
+(function buildPlants() {
+  function bladeGeo(h, w) {
+    var g = new THREE.PlaneGeometry(w, h, 1, 10);
+    g.translate(0, h * 0.5, 0);
+    var p = g.attributes.position;
+    for (var i = 0; i < p.count; i++) {
+      var y = p.getY(i);
+      var k = 1 - (y / h) * 0.82;
+      p.setX(i, p.getX(i) * k);
+    }
+    g.computeVertexNormals();
+    return g;
+  }
+
+  plantMat = new THREE.MeshStandardMaterial({
+    color: C(0x27573d), roughness: 0.88, metalness: 0.0,
+    side: THREE.DoubleSide, transparent: true, opacity: 0.94
+  });
+
+  plantMat.onBeforeCompile = function (sh) {
+    sh.uniforms.uTime = ENV_U.uTime;
+    sh.vertexShader = 'uniform float uTime;\n' + sh.vertexShader;
+    sh.vertexShader = sh.vertexShader.replace(
+      '#include <begin_vertex>',
+      [
+        '#include <begin_vertex>',
+        'float ph = modelMatrix[3][0] * 1.7 + modelMatrix[3][2] * 1.1;',
+        'float bend = pow(max(transformed.y, 0.0) / 1.1, 1.9);',
+        'transformed.x += sin(uTime * 1.15 + ph) * bend * 0.17;',
+        'transformed.z += cos(uTime * 0.83 + ph * 1.3) * bend * 0.11;'
+      ].join('\n')
+    );
+  };
+
+  var clusters = [
+    [-2.35, -0.90, -0.4], [-1.55, -0.90, -1.9], [2.05, -0.90, -0.9],
+    [2.55, -0.90, 1.5], [-2.75, -0.90, 1.4], [0.85, -0.92, -2.4]
+  ];
+
+  clusters.forEach(function (c) {
+    var n = 7;
+    for (var i = 0; i < n; i++) {
+      var h = rand(0.55, 1.35);
+      var g = bladeGeo(h, rand(0.05, 0.085));
+      var m = new THREE.Mesh(g, plantMat);
+      m.position.set(c[0] + rand(-0.28, 0.28), c[1], c[2] + rand(-0.28, 0.28));
+      m.rotation.y = rand(0, TAU);
+      m.rotation.z = rand(-0.16, 0.16);
+      scene.add(m);
+    }
+  });
+})();
+
+/* 悬浮颗粒 */
+var MOTES = null;
+(function buildMotes() {
+  var N = 420;
+  var pos = new Float32Array(N * 3);
+  var seed = new Float32Array(N);
+  for (var i = 0; i < N; i++) {
+    pos[i * 3] = rand(-3.2, 3.2);
+    pos[i * 3 + 1] = rand(-0.85, 1.4);
+    pos[i * 3 + 2] = rand(-1.6, 1.2);
+    seed[i] = rand(0, 100);
+  }
+  var g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+
+  var c = document.createElement('canvas');
+  c.width = c.height = 32;
+  var ctx = c.getContext('2d');
+  var grd = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+  grd.addColorStop(0, 'rgba(255,255,255,1)');
+  grd.addColorStop(0.35, 'rgba(210,240,255,0.55)');
+  grd.addColorStop(1, 'rgba(180,220,255,0)');
+  ctx.fillStyle = grd;
+  ctx.fillRect(0, 0, 32, 32);
+  var tex = new THREE.CanvasTexture(c);
+
+  var mat = new THREE.PointsMaterial({
+    size: 0.028,
+    map: tex,
+    transparent: true,
+    opacity: 0.62,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    sizeAttenuation: true
+  });
+  var pts = new THREE.Points(g, mat);
+  scene.add(pts);
+  MOTES = { mesh: pts, seed: seed, base: pos.slice(0) };
+})();
+
+/* 光柱 */
+var RAYS = [];
+(function buildRays() {
+  var c = document.createElement('canvas');
+  c.width = 8; c.height = 256;
+  var ctx = c.getContext('2d');
+  var grd = ctx.createLinearGradient(0, 0, 0, 256);
+  grd.addColorStop(0, 'rgba(200,245,255,0.85)');
+  grd.addColorStop(0.35, 'rgba(170,230,255,0.28)');
+  grd.addColorStop(1, 'rgba(150,220,255,0)');
+  ctx.fillStyle = grd;
+  ctx.fillRect(0, 0, 8, 256);
+  var tex = new THREE.CanvasTexture(c);
+
+  for (var i = 0; i < 7; i++) {
+    var geo = new THREE.PlaneGeometry(rand(0.5, 1.5), 6.4);
+    var mat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      opacity: rand(0.05, 0.11),
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide
+    });
+    var m = new THREE.Mesh(geo, mat);
+    m.position.set(rand(-3.0, 3.0), 2.0, rand(-2.2, 0.4));
+    m.rotation.z = rand(-0.22, 0.22);
+    m.rotation.y = rand(-0.4, 0.4);
+    m.userData.spin = rand(-0.06, 0.06);
+    scene.add(m);
+    RAYS.push(m);
+  }
+})();
+
+/* 环境每帧更新 */
+function updateEnv(dt) {
+  ENV_U.uTime.value = elapsed;
+
+  if (MOTES) {
+    var p = MOTES.mesh.geometry.attributes.position;
+    var arr = p.array;
+    for (var i = 0; i < p.count; i++) {
+      var t = elapsed * 0.22 + MOTES.seed[i];
+      arr[i * 3] += Math.sin(t) * 0.0009;
+      arr[i * 3 + 1] += 0.0016 + Math.sin(t * 1.7) * 0.0007;
+      arr[i * 3 + 2] += Math.cos(t * 0.8) * 0.0006;
+      if (arr[i * 3 + 1] > 1.5) {
+        arr[i * 3 + 1] = -0.85;
+        arr[i * 3] = MOTES.base[i * 3];
+        arr[i * 3 + 2] = MOTES.base[i * 3 + 2];
+      }
+    }
+    p.needsUpdate = true;
+  }
+
+  for (var r = 0; r < RAYS.length; r++) {
+    RAYS[r].rotation.z += RAYS[r].userData.spin * dt;
+  }
+}
+
+/* ============================================================
+   9. 鱼群 / 饲料 / 交互 / 界面 / 主循环
+   ============================================================ */
+
+/* 调试开关：?still 冻结、?gallery 六鱼并排、?sp=N 指定品种 */
+var STILL = /[?&]still/.test(location.search);
+var GALLERY = /[?&]gallery/.test(location.search);
+var SP_DEBUG = (function () {
+  var m = /[?&]sp=(\d)/.exec(location.search);
+  var v = m ? parseInt(m[1], 10) : 0;
+  return (v >= 0 && v < SPECIES.length) ? v : 0;
+})();
+
+var DESCS = {
+  koi: '锦鲤。能活七十年以上的观赏鲤，斑纹越不对称越名贵，被称为「会游泳的宝石」。',
+  neon: '红绿灯鱼。体侧一条荧光蓝带能反射光线，用于在浑水中保持队形，成群时最壮观。',
+  tang: '蓝吊。尾柄藏着一片锋利的骨质刀片，受威胁才亮出来，因此也叫「外科医生鱼」。',
+  angel: '神仙鱼。侧扁得像一枚硬币，靠极高的背臀鳍在沉木间穿行，几乎不需要转身。',
+  goldfish: '金鱼。由鲫鱼驯化千年而来，水泡眼与飘尾都是人工选育的结果，野生种并不长这样。',
+  moonfish: '月鱼。唯一已知的恒温硬骨鱼，靠持续拍动胸鳍产热，圆盘般的身体像一轮月亮。'
+};
+
+var school = [];
+var food = [];
+var hero = null;
+
+if (!GALLERY) {
+  hero = createFish(SP_DEBUG, true);
+  hero.position.set(0.1, 0.05, 0);
+  school.push(hero);
+
+  for (var ci = 0; ci < 6; ci++) {
+    var f2 = createFish((ci + 2) % SPECIES.length, false);
+    f2.position.set(rand(-1.55, 1.55), rand(-0.40, 0.56), rand(-0.95, 0.55));
+    school.push(f2);
+  }
+} else {
+  for (var gi = 0; gi < SPECIES.length; gi++) {
+    var gf = createFish(gi, gi === 0);
+    gf.position.set(((gi % 3) - 1) * 1.62, 0.44 - Math.floor(gi / 3) * 0.92, 0);
+    gf.quaternion.identity();
+    gf.userData.frozen = true;
+    school.push(gf);
+  }
+  hero = school[0];
+  camera.position.set(0, 0.02, 6.35);
+  camera.lookAt(0, 0, 0);
+}
+
+var clock = new THREE.Clock();
+var elapsed = 0;
+var burstFlash = 0;
+var nightOn = /[?&]night/.test(location.search);
+var nightT = nightOn ? 1 : 0;
+
+var FOG_DAY = new THREE.Color(0x0a3a4c);
+var FOG_NIGHT = new THREE.Color(0x04101c);
+
+/* 指针（屏幕 → 世界 z=0 平面） */
+var ndc = new THREE.Vector2();
+var raycaster = new THREE.Raycaster();
+var hitPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+var hitPoint = new THREE.Vector3();
+var pointerWorld = new THREE.Vector3(0, 0, 2);
+var pointer = { x: 0, y: 0, tx: 0, ty: 0 };
+
+function screenToWorld(cx, cy, out) {
+  ndc.x = (cx / window.innerWidth) * 2 - 1;
+  ndc.y = -(cy / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(ndc, camera);
+  var ok = raycaster.ray.intersectPlane(hitPlane, out);
+  return ok ? out : null;
+}
+
+/* ------------------ 行为：Boids + 追食 + 避手 ------------------ */
+var X_AXIS = new THREE.Vector3(1, 0, 0);
+var _dir = new THREE.Vector3();
+var _q = new THREE.Quaternion();
+
+function updateAgent(f, dt) {
+  var ud = f.userData;
+  ud.uni.uTime.value = elapsed;
+  ud.uni.uPhase.value = ud.uni.uPhase.value + dt * (1.1 + ud.boost * 1.6);
+
+  if (STILL || ud.frozen) return;
+
+  var pos = f.position;
+  var ax = 0, ay = 0, az = 0;
+
+  /* 分离 / 对齐 / 聚合 */
+  var scx = 0, scy = 0, scz = 0;
+  var alx = 0, aly = 0, alz = 0;
+  var cox = 0, coy = 0, coz = 0, nco = 0;
+
+  for (var i = 0; i < school.length; i++) {
+    var o = school[i];
+    if (o === f) continue;
+    var dx = pos.x - o.position.x;
+    var dy = pos.y - o.position.y;
+    var dz = pos.z - o.position.z;
+    var d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (d < 0.001) continue;
+
+    if (d < 0.68) {
+      var w = (0.68 - d) / 0.68;
+      scx += (dx / d) * w; scy += (dy / d) * w; scz += (dz / d) * w;
+    }
+    if (d < 1.25) {
+      var ov = o.userData.vel;
+      alx += ov.x; aly += ov.y; alz += ov.z;
+      cox += o.position.x; coy += o.position.y; coz += o.position.z;
+      nco++;
+    }
+  }
+
+  ax += scx * 3.0; ay += scy * 3.0; az += scz * 3.0;
+
+  if (nco > 0) {
+    ax += (alx / nco) * 0.55;
+    ay += (aly / nco) * 0.55;
+    az += (alz / nco) * 0.55;
+    ax += (cox / nco - pos.x) * 0.18;
+    ay += (coy / nco - pos.y) * 0.14;
+    az += (coz / nco - pos.z) * 0.18;
+  }
+
+  /* 同伴围主角转 */
+  if (!ud.hero && hero) {
+    var hx = hero.position.x - pos.x;
+    var hy = hero.position.y - pos.y;
+    var hz = hero.position.z - pos.z;
+    var hd = Math.sqrt(hx * hx + hy * hy + hz * hz) || 1;
+    var pull = hd > 1.15 ? 0.30 : (hd < 0.50 ? -0.85 : 0.0);
+    ax += (hx / hd) * pull;
+    ay += (hy / hd) * pull * 0.6;
+    az += (hz / hd) * pull;
+  }
+
+  /* 随机游荡 */
+  ud.wanderT += dt * 0.9;
+  ax += Math.cos(ud.wanderT) * 0.13;
+  ay += Math.sin(ud.wanderT * 0.63) * 0.07;
+  az += Math.sin(ud.wanderT * 1.41) * 0.13;
+
+  /* 追饲料 */
+  var best = null, bestD = 1.05;
+  for (var k = 0; k < food.length; k++) {
+    var fd = food[k];
+    if (!fd.alive) continue;
+    var fx = fd.mesh.position.x - pos.x;
+    var fy = fd.mesh.position.y - pos.y;
+    var fz = fd.mesh.position.z - pos.z;
+    var fdist = Math.sqrt(fx * fx + fy * fy + fz * fz);
+    if (fdist < bestD) {
+      bestD = fdist;
+      if (!best) best = { x: fx, y: fy, z: fz, d: fdist, item: fd };
+      else { best.x = fx; best.y = fy; best.z = fz; best.d = fdist; best.item = fd; }
+    }
+  }
+  if (best) {
+    var kk = 2.4 / Math.max(0.12, best.d);
+    ax += best.x * kk; ay += best.y * kk; az += best.z * kk;
+    ud.boost = Math.max(ud.boost, 0.85);
+    if (best.d < 0.075) {
+      best.item.alive = false;
+      ud.eatPulse = 1;
+      sfxEat();
+    }
+  }
+
+  /* 躲手 */
+  var px = pos.x - pointerWorld.x;
+  var py = pos.y - pointerWorld.y;
+  var pz = pos.z - pointerWorld.z;
+  var pd = Math.sqrt(px * px + py * py + pz * pz);
+  if (pd < 0.55 && pd > 0.001) {
+    var pw = (0.55 - pd) / 0.55 * 1.8;
+    ax += (px / pd) * pw; ay += (py / pd) * pw * 0.7; az += (pz / pd) * pw;
+  }
+
+  /* 软边界 */
+  var BX = 1.85, BY_LO = -0.60, BY_HI = 0.74, BZ = 1.00;
+  if (pos.x > BX) ax -= (pos.x - BX) * 6;
+  if (pos.x < -BX) ax += (-BX - pos.x) * 6;
+  if (pos.y > BY_HI) ay -= (pos.y - BY_HI) * 7;
+  if (pos.y < BY_LO) ay += (BY_LO - pos.y) * 7;
+  if (pos.z > BZ) az -= (pos.z - BZ) * 6;
+  if (pos.z < -BZ) az += (-BZ - pos.z) * 6;
+
+  /* 转成期望速度 */
+  var mag = Math.sqrt(ax * ax + ay * ay + az * az);
+  if (mag < 1e-5) { ax = 0.2; ay = 0; az = 0; mag = 0.2; }
+
+  ud.boost = Math.max(0, ud.boost - dt * 1.1);
+  ud.eatPulse = Math.max(0, ud.eatPulse - dt * 1.8);
+
+  var spd = ud.maxSpeed * (1 + ud.boost * 0.9 + ud.eatPulse * 0.25);
+  var lerpK = 1 - Math.exp(-dt * 1.7);
+
+  ud.vel.x = lerp(ud.vel.x, (ax / mag) * spd, lerpK);
+  ud.vel.y = lerp(ud.vel.y, (ay / mag) * spd, lerpK);
+  ud.vel.z = lerp(ud.vel.z, (az / mag) * spd, lerpK);
+
+  var vlen = Math.sqrt(ud.vel.x * ud.vel.x + ud.vel.y * ud.vel.y + ud.vel.z * ud.vel.z);
+  if (vlen > spd * 1.6) {
+    var s2 = (spd * 1.6) / vlen;
+    ud.vel.multiplyScalar(s2);
+    vlen = spd * 1.6;
+  }
+
+  ud.vel.y = clamp(ud.vel.y, -0.13, 0.13);
+
+  pos.x += ud.vel.x * dt;
+  pos.y += ud.vel.y * dt;
+  pos.z += ud.vel.z * dt;
+
+  /* 朝向：模型头朝 +X，用四元数对齐速度方向 */
+  if (vlen > 1e-4) {
+    _dir.copy(ud.vel).divideScalar(vlen);
+    /* 限制俯仰：水平分量归算后重建方向，鱼不会竖着游 */
+    var horiz = Math.sqrt(_dir.x * _dir.x + _dir.z * _dir.z);
+    if (horiz < 1e-3) { _dir.set(1, 0, 0); }
+    else {
+      var pit = Math.atan2(_dir.y, horiz);
+      var cp = clamp(pit, -0.34, 0.34);
+      _dir.set(_dir.x / horiz * Math.cos(cp), Math.sin(cp), _dir.z / horiz * Math.cos(cp));
+    }
+    _q.setFromUnitVectors(X_AXIS, _dir);
+    f.quaternion.slerp(_q, Math.min(1, dt * 3.0));
+  }
+
+  /* 摆尾幅度跟着速度走 */
+  ud.uni.uAmp.value = SPECIES[ud.sp].len * (0.038 + Math.min(0.055, vlen * 0.16));
+}
+
+/* 位置松弛：硬性防止鱼互相穿透（只靠转向力压不住） */
+function relaxSchool() {
+  for (var i = 0; i < school.length; i++) {
+    for (var j = i + 1; j < school.length; j++) {
+      var a = school[i], b = school[j];
+      if (a.userData.frozen || b.userData.frozen) continue;
+      var dx = b.position.x - a.position.x;
+      var dy = b.position.y - a.position.y;
+      var dz = b.position.z - a.position.z;
+      var d2 = dx * dx + dy * dy + dz * dz;
+      var minD = 0.30 * (a.scale.x + b.scale.x) * 0.5 + 0.24;
+      if (d2 > minD * minD || d2 < 1e-8) continue;
+      var d = Math.sqrt(d2);
+      var push = (minD - d) * 0.5;
+      var nx = dx / d, ny = dy / d, nz = dz / d;
+      a.position.x -= nx * push; a.position.y -= ny * push; a.position.z -= nz * push;
+      b.position.x += nx * push; b.position.y += ny * push; b.position.z += nz * push;
+    }
+  }
+}
+
+/* ------------------ 饲料 ------------------ */
+var foodGeo = null, foodMat = null;
+function spawnFood(point, n) {
+  if (!foodGeo) {
+    foodGeo = new THREE.SphereGeometry(0.020, 7, 6);
+    foodMat = new THREE.MeshStandardMaterial({
+      color: C(0xffcf83), roughness: 0.55, metalness: 0.0,
+      emissive: C(0x5a2a00), emissiveIntensity: 0.45
+    });
+  }
+  for (var i = 0; i < n; i++) {
+    var m = new THREE.Mesh(foodGeo, foodMat);
+    m.position.set(
+      point.x + rand(-0.11, 0.11),
+      Math.min(point.y + rand(0, 0.08), 0.55),
+      point.z + rand(-0.11, 0.11)
+    );
+    m.castShadow = true;
+    scene.add(m);
+    food.push({ mesh: m, vy: rand(-0.075, -0.045), life: 16, alive: true, fade: 1 });
+  }
+  sfxDrop();
+}
+
+function updateFood(dt) {
+  for (var i = food.length - 1; i >= 0; i--) {
+    var fd = food[i];
+    var m = fd.mesh;
+
+    if (!fd.alive) {
+      fd.fade -= dt * 4.5;
+      if (fd.fade <= 0) {
+        scene.remove(m);
+        food.splice(i, 1);
+        continue;
+      }
+      m.scale.setScalar(Math.max(0.001, fd.fade));
+      continue;
+    }
+
+    m.position.y += fd.vy * dt;
+    m.position.x += Math.sin(elapsed * 1.6 + i) * 0.0008;
+    fd.vy = Math.max(-0.10, fd.vy - dt * 0.06);
+
+    if (m.position.y < -0.88) {
+      m.position.y = -0.88;
+      fd.vy = 0;
+      fd.life -= dt;
+      if (fd.life < 3) m.scale.setScalar(Math.max(0.001, fd.life / 3));
+      if (fd.life <= 0) fd.alive = false;
+    }
+  }
+}
+
+/* ------------------ 音效（实时合成，无音频文件） ------------------ */
+var AC = null;
+var soundOn = true;
+
+function audioCtx() {
+  if (!soundOn) return null;
+  if (!AC) {
+    try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { AC = null; }
+  }
+  if (AC && AC.state === 'suspended') AC.resume();
+  return AC;
+}
+
+function blip(freq, dur, type, vol, slide) {
+  var ac = audioCtx();
+  if (!ac) return;
+  var t = ac.currentTime;
+  var osc = ac.createOscillator();
+  var g = ac.createGain();
+  osc.type = type || 'sine';
+  osc.frequency.setValueAtTime(freq, t);
+  if (slide) osc.frequency.exponentialRampToValueAtTime(Math.max(60, freq * slide), t + dur);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol || 0.08, t + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  osc.connect(g).connect(ac.destination);
+  osc.start(t);
+  osc.stop(t + dur + 0.02);
+}
+
+function noiseBurst(dur, vol, freq) {
+  var ac = audioCtx();
+  if (!ac) return;
+  var len = Math.floor(ac.sampleRate * dur);
+  var buf = ac.createBuffer(1, len, ac.sampleRate);
+  var d = buf.getChannelData(0);
+  for (var i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  var src = ac.createBufferSource();
+  src.buffer = buf;
+  var f = ac.createBiquadFilter();
+  f.type = 'bandpass';
+  f.frequency.value = freq || 900;
+  f.Q.value = 1.2;
+  var g = ac.createGain();
+  g.gain.value = vol || 0.12;
+  src.connect(f).connect(g).connect(ac.destination);
+  src.start();
+}
+
+function sfxTransform() { blip(420, 0.26, 'sine', 0.07, 2.1); blip(680, 0.34, 'triangle', 0.04, 1.6); }
+function sfxEat() { blip(1100, 0.055, 'square', 0.035, 0.6); }
+function sfxDrop() { noiseBurst(0.16, 0.10, 1400); }
+function sfxBurst() { blip(180, 0.6, 'sawtooth', 0.08, 3.2); noiseBurst(0.4, 0.14, 600); }
+
+/* ------------------ 交互 ------------------ */
+var lastHeroTap = 0;
+var tapChain = 0;
+
+function pickAt(cx, cy) {
+  ndc.x = (cx / window.innerWidth) * 2 - 1;
+  ndc.y = -(cy / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(ndc, camera);
+
+  var hits = raycaster.intersectObjects(school, true);
+  for (var i = 0; i < hits.length; i++) {
+    var a = hits[i].object.userData.agent;
+    if (a) return { agent: a, point: hits[i].point };
+  }
+  var p = new THREE.Vector3();
+  if (raycaster.ray.intersectPlane(hitPlane, p)) return { agent: null, point: p };
+  return null;
+}
+
+function nextSpecies(cur) {
+  var pool = [];
+  for (var i = 0; i < SPECIES.length; i++) if (i !== cur) pool.push(i);
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function doBurst() {
+  burstFlash = 1;
+  sfxBurst();
+  for (var i = 0; i < school.length; i++) {
+    var f = school[i];
+    if (f === hero) continue;
+    var ud = f.userData;
+    var dx = f.position.x - hero.position.x;
+    var dy = f.position.y - hero.position.y;
+    var dz = f.position.z - hero.position.z;
+    var d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+    ud.vel.x += (dx / d) * 1.5;
+    ud.vel.y += (dy / d) * 0.9;
+    ud.vel.z += (dz / d) * 1.5;
+    ud.boost = 1.6;
+  }
+}
+
+function tapAgent(a) {
+  var isHero = (a === hero);
+  var now = performance.now();
+
+  if (isHero) {
+    if (now - lastHeroTap < 1400) tapChain++; else tapChain = 1;
+    lastHeroTap = now;
+    if (tapChain >= 3) { doBurst(); tapChain = 0; }
+  }
+
+  var ns = nextSpecies(a.userData.sp);
+  transformFishTo(a, ns);
+  showCard(SPECIES[ns]);
+  sfxTransform();
+}
+
+var downPos = { x: 0, y: 0, t: 0 };
+
+renderer.domElement.addEventListener('pointerdown', function (e) {
+  downPos.x = e.clientX; downPos.y = e.clientY; downPos.t = performance.now();
+  pointerWorld.copy(screenToWorld(e.clientX, e.clientY, pointerWorld) || pointerWorld);
+  audioCtx();
+});
+
+renderer.domElement.addEventListener('pointerup', function (e) {
+  var dx = e.clientX - downPos.x;
+  var dy = e.clientY - downPos.y;
+  if (dx * dx + dy * dy > 260) return;
+  if (performance.now() - downPos.t > 700) return;
+
+  var hit = pickAt(e.clientX, e.clientY);
+  if (!hit) return;
+
+  if (hit.agent) {
+    tapAgent(hit.agent);
+  } else {
+    spawnFood(hit.point, 4);
+  }
+});
+
+window.addEventListener('mousemove', function (e) {
+  pointer.tx = (e.clientX / window.innerWidth) * 2 - 1;
+  pointer.ty = (e.clientY / window.innerHeight) * 2 - 1;
+  var w = screenToWorld(e.clientX, e.clientY, pointerWorld);
+  if (w) pointerWorld.copy(w);
+});
+
+window.addEventListener('touchmove', function (e) {
+  if (!e.touches[0]) return;
+  var t0 = e.touches[0];
+  pointer.tx = (t0.clientX / window.innerWidth) * 2 - 1;
+  pointer.ty = (t0.clientY / window.innerHeight) * 2 - 1;
+  var w = screenToWorld(t0.clientX, t0.clientY, pointerWorld);
+  if (w) pointerWorld.copy(w);
+}, { passive: true });
+
+/* ------------------ 界面 ------------------ */
+var cardEl = document.getElementById('card');
+var cardName = document.getElementById('cname');
+var cardLatin = document.getElementById('clatin');
+var cardDesc = document.getElementById('cdesc');
+var cardTimer = null;
+
+function showCard(spec) {
+  cardName.textContent = spec.name;
+  cardLatin.textContent = spec.latin;
+  cardDesc.textContent = DESCS[spec.key] || '';
+  cardEl.classList.add('show');
+  if (cardTimer) clearTimeout(cardTimer);
+  cardTimer = setTimeout(function () { cardEl.classList.remove('show'); }, 6000);
+}
+
+var btnName = document.getElementById('btnName');
+var btnFeed = document.getElementById('btnFeed');
+var btnNight = document.getElementById('btnNight');
+var btnSound = document.getElementById('btnSound');
+
+btnName.addEventListener('click', function () {
+  audioCtx();
+  var ns = nextSpecies(hero.userData.sp);
+  transformFishTo(hero, ns);
+  showCard(SPECIES[ns]);
+  sfxTransform();
+});
+
+btnFeed.addEventListener('click', function () {
+  audioCtx();
+  spawnFood(new THREE.Vector3(rand(-0.5, 0.5), 0.42, rand(-0.25, 0.25)), 6);
+});
+
+if (nightOn) { btnNight.classList.add("on"); btnNight.textContent = "白天"; }
+
+btnNight.addEventListener('click', function () {
+  audioCtx();
+  nightOn = !nightOn;
+  btnNight.classList.toggle('on', nightOn);
+  btnNight.textContent = nightOn ? '白天' : '夜晚';
+});
+
+btnSound.addEventListener('click', function () {
+  soundOn = !soundOn;
+  btnSound.classList.toggle('on', soundOn);
+  if (soundOn) { audioCtx(); blip(620, 0.12, 'sine', 0.05); }
+});
+
+/* ------------------ 主循环 ------------------ */
+var fpsAvg = 60;
+var lowPerf = false;
+var veilNight = document.getElementById('veilNight');
+var flashEl = document.getElementById('flash');
+
+function animate() {
+  requestAnimationFrame(animate);
+
+  var dt = Math.min(clock.getDelta(), 0.05);
+  elapsed += dt;
+
+  updateEnv(dt);
+
+  for (var i = 0; i < school.length; i++) updateAgent(school[i], dt);
+  relaxSchool();
+  updateFood(dt);
+
+  /* 昼夜过渡 */
+  nightT = lerp(nightT, nightOn ? 1 : 0, Math.min(1, dt * 1.1));
+  sun.intensity = lerp(1.28, 0.16, nightT);
+  hemi.intensity = lerp(0.55, 0.15, nightT);
+  amb.intensity = lerp(0.26, 0.09, nightT);
+  rim.intensity = lerp(0.85, 0.40, nightT);
+  scene.fog.color.copy(FOG_DAY).lerp(FOG_NIGHT, nightT);
+  ENV_U.uCaustic.value = lerp(1.0, 0.22, nightT);
+  if (veilNight) veilNight.style.opacity = (nightT * 0.62).toFixed(3);
+
+  /* 爆发闪光 */
+  if (flashEl && burstFlash <= 0) flashEl.style.opacity = 0;
+  if (burstFlash > 0) {
+    burstFlash = Math.max(0, burstFlash - dt * 1.6);
+    if (flashEl) flashEl.style.opacity = (burstFlash * 0.55).toFixed(3);
+  }
+
+  /* 相机视差 */
+  if (!STILL && !GALLERY) {
+    pointer.x = lerp(pointer.x, pointer.tx, Math.min(1, dt * 2.2));
+    pointer.y = lerp(pointer.y, pointer.ty, Math.min(1, dt * 2.2));
+    camera.position.x = lerp(camera.position.x, pointer.x * 0.40, Math.min(1, dt * 2.6));
+    camera.position.y = lerp(camera.position.y, 0.28 - pointer.y * 0.20, Math.min(1, dt * 2.6));
+    camera.lookAt(0, 0.02, 0);
+  }
+
+  renderer.render(scene, camera);
+
+  /* 性能自适应 */
+  if (dt > 0.0005) fpsAvg = lerp(fpsAvg, 1 / dt, 0.03);
+  if (!lowPerf && elapsed > 3.5 && fpsAvg < 30) {
+    lowPerf = true;
+    renderer.setPixelRatio(1);
+    sun.castShadow = false;
+    renderer.shadowMap.enabled = false;
+  }
+}
+
+/* 尺寸 */
+var CAM_Z = 3.35;
+function fitCamera() {
+  var aspect = window.innerWidth / window.innerHeight;
+  var d = 3.35;
+  if (aspect < 1.30) d = 3.35 * Math.pow(1.30 / aspect, 0.68);
+  if (aspect > 2.10) d = 3.35 * 0.94;
+  CAM_Z = Math.min(d, 8.2);
+  camera.position.z = CAM_Z;
+}
+
+function resize() {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  fitCamera();
+}
+window.addEventListener('resize', resize);
+fitCamera();
+
+setTimeout(function () {
+  var h = document.getElementById('hint');
+  if (h) h.style.opacity = '0';
+}, 6000);
+
+/* ?test=1 自动跑一遍交互，用于无人值守验证 */
+if (/[?&]test=/.test(location.search)) {
+  var stage = 0;
+  setInterval(function () {
+    stage++;
+    if (stage === 1) spawnFood(new THREE.Vector3(0.2, 0.34, 0.2), 5);
+    if (stage === 2) { transformFishTo(hero, 3); showCard(SPECIES[3]); }
+    if (stage === 3) doBurst();
+    if (stage === 4) { nightOn = true; btnNight.classList.add('on'); }
+  }, 800);
+}
+
+animate();
+
+window.__ready = true;
+
+})();
+</script>
+</body>
+</html>
